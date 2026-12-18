@@ -8,21 +8,29 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-aarch64:
-    runs-on: ubuntu-22.04
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
 
     steps:
+      - name: Install base tools
+        run: |
+          apt-get update
+          apt-get install -y ca-certificates git
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Enable arm64 architecture and install cross-toolchain
+      - name: Enable ARM64 architecture and install toolchain
         run: |
-          sudo dpkg --add-architecture arm64
-          sudo sed -i 's/^deb http/deb [arch=amd64] http/' /etc/apt/sources.list
-          echo "deb [arch=arm64] http://ubuntu.com jammy main restricted universe multiverse" | sudo tee /etc/apt/sources.list.d/arm64.list
-          echo "deb [arch=arm64] http://ubuntu.com jammy-updates main restricted universe multiverse" | sudo tee -a /etc/apt/sources.list.d/arm64.list
-          sudo apt-get update
-          sudo apt-get install -y g++-aarch64-linux-gnu libsdl1.2-dev:arm64 zip
+          dpkg --add-architecture arm64
+          sed -i 's/deb http/deb [arch=amd64] http/g' /etc/apt/sources.list
+          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main universe" > /etc/apt/sources.list.d/arm64.list
+          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main universe" >> /etc/apt/sources.list.d/arm64.list
+          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main universe" >> /etc/apt/sources.list.d/arm64.list
+          apt-get update
+          apt-get install -y g++-aarch64-linux-gnu make libsdl2-dev:arm64 libgcc-s1:arm64 libstdc++6:arm64
 
       - name: Compile NoiseBrick Drum for Allwinner H700
         run: |
