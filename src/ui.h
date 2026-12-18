@@ -249,7 +249,7 @@ private:
         }
     }
 
-    // Отрисовка дуговой крутилки: при выделении — темный блок (#0B0C0E) + оранжевая рамка + оранжевый текст
+    // Выделенная крутилка: фон не меняем, появляется белая обводка и белый заголовок
     void drawKnob(int cx, int cy, int radius,
                   int boxHalfW, int boxTopPad, int boxBotPad,
                   const char* label,
@@ -266,15 +266,14 @@ private:
         int bh = radius * 2 + boxTopPad + boxBotPad;
 
         if (selected) {
-            fillRect(bx, by, bw, bh, th.panelDark);
-            drawRect(bx, by, bw, bh, th.accentOrange);
+            drawRect(bx, by, bw, bh, th.textMain);
         }
 
         constexpr float startDeg = 135.0f;
         constexpr float spanDeg  = 270.0f;
         constexpr float endDeg   = startDeg + spanDeg;
 
-        // Фоновая трек-дуга (строгий серый контур)
+        // Фоновая трек-дуга
         drawBgArc(cx, cy, radius, 4, startDeg, endDeg, th.bg);
         drawBgArc(cx, cy, radius, 3, startDeg, endDeg, th.grid);
 
@@ -296,11 +295,11 @@ private:
         float rad = valDeg * (PI_F / 180.0f);
         int tipX = cx + static_cast<int>(std::round(std::cos(rad) * static_cast<float>(radius - 5)));
         int tipY = cy + static_cast<int>(std::round(std::sin(rad) * static_cast<float>(radius - 5)));
-        drawLine(cx, cy, tipX, tipY, selected ? th.accentOrange : th.textMain);
+        drawLine(cx, cy, tipX, tipY, selected ? th.textMain : th.accentOrange);
 
-        // Заголовок сверху и значение снизу
-        drawTextCentered(cx, cy - radius - 11, label, 1, selected ? th.accentOrange : th.textDim);
-        drawTextCentered(cx, cy + radius + 5, valueStr, 1, selected ? th.accentOrange : th.textMain);
+        // Заголовок сверху (белый при выделении) и значение снизу
+        drawTextCentered(cx, cy - radius - 11, label, 1, selected ? th.textMain : th.textDim);
+        drawTextCentered(cx, cy + radius + 5, valueStr, 1, selected ? th.textMain : th.textDim);
     }
 
     void drawChar(int x, int y, char c, int scale, uint32_t color) {
@@ -346,8 +345,8 @@ private:
         fillRect(0, 0, SCREEN_WIDTH, 34, th.panel);
         fillRect(0, 34, SCREEN_WIDTH, 1, th.grid);
 
-        // Оранжевый заголовок
-        drawText(8, 7, "NOISEBRICK", 1, th.accentOrange);
+        // Название программы белым
+        drawText(8, 7, "NOISEBRICK", 1, th.textMain);
         drawText(8, 19, "DRUM 4CH", 1, th.textDim);
 
         // Индикатор текущего пресета (с * если сохранен, или названием жанра)
@@ -432,11 +431,11 @@ private:
             bool isSelected = (ui.activeChannel == ch);
             const ChannelParams& cp = preset.channels[ch];
 
-            // Активная кнопка канала: темный фон + оранжевая рамка + оранжевый текст
+            // Активная кнопка инструмента: темный фон + фирменная мятная рамка
             fillRect(tx, ty, tabW, tabH, isSelected ? th.panelDark : th.panel);
-            drawRect(tx, ty, tabW, tabH, isSelected ? th.accentOrange : th.grid);
+            drawRect(tx, ty, tabW, tabH, isSelected ? th.mintAccent : th.grid);
 
-            drawText(tx + 6, ty + 8, CHANNEL_LABELS[ch], 1, isSelected ? th.accentOrange : th.textDim);
+            drawText(tx + 6, ty + 8, CHANNEL_LABELS[ch], 1, isSelected ? th.mintAccent : th.textDim);
             drawText(tx + 6, ty + 20, SOURCE_NAMES[static_cast<int>(cp.source)], 1, isSelected ? th.textMain : th.textDim);
 
             if (cp.muted) {
@@ -455,11 +454,11 @@ private:
             fillRect(tx + 6, ty + 52, tabW - 12, 6, th.bg);
             drawRect(tx + 6, ty + 52, tabW - 12, 6, th.grid);
             if (barW > 2) {
-                fillRect(tx + 7, ty + 53, barW - 2, 4, isSelected ? th.accentOrange : th.mintAccent);
+                fillRect(tx + 7, ty + 53, barW - 2, 4, isSelected ? th.mintAccent : th.accentOrange);
             }
         }
 
-        // Справа: Ярус 1 — Активный блок крутилок мастер-реверберации
+        // Справа: Ярус 1 — Блок крутилок мастер-реверберации (светло-серая рамка при выделении)
         constexpr int revX = 362;
         constexpr int revY = 39;
         constexpr int revW = 272;
@@ -467,7 +466,7 @@ private:
         bool revFocused = (ui.focus == FocusZone::REVERB_KNOBS);
 
         fillRect(revX, revY, revW, revH, th.panel);
-        drawRect(revX, revY, revW, revH, revFocused ? th.accentOrange : th.grid);
+        drawRect(revX, revY, revW, revH, revFocused ? th.borderLight : th.grid);
 
         const MasterReverbParams& rv = preset.reverb;
         char vMix[12], vSize[12], vFlt[12];
@@ -498,8 +497,9 @@ private:
 
         bool seqFocused = (ui.focus == FocusZone::SEQUENCER);
 
+        // Окно секвенсора: светло-серая рамка при выделении
         fillRect(zoneX, zoneY, zoneW, zoneH, th.panel);
-        drawRect(zoneX, zoneY, zoneW, zoneH, seqFocused ? th.accentOrange : th.grid);
+        drawRect(zoneX, zoneY, zoneW, zoneH, seqFocused ? th.borderLight : th.grid);
 
         constexpr int stripStartX = 14;
         constexpr int stripW = 612;
@@ -518,14 +518,14 @@ private:
                 } else if (s == playStep && seq.isPlaying()) {
                     fillRect(sx + 1, sy, cellStepW - 3, 5, th.mintAccent);
                 } else if (cp.steps[s].active) {
-                    fillRect(sx + 1, sy, cellStepW - 3, 5, cp.muted ? th.textDim : th.accentOrange);
+                    fillRect(sx + 1, sy, cellStepW - 3, 5, cp.muted ? th.textDim : th.borderLight);
                 } else {
                     fillRect(sx + 1, sy, cellStepW - 3, 5, th.panelDark);
                 }
             }
         }
 
-        // Нижняя часть: 16 шагов активного канала (темные кнопки, оранжевые рамки и текст)
+        // Нижняя часть: 16 шагов активного канала
         const ChannelParams& curCh = preset.channels[ui.activeChannel];
         int playHead = seq.getCurrentStep(ui.activeChannel);
 
@@ -540,23 +540,29 @@ private:
             bool isCursor = (ui.selectedStep == s);
             bool isPlayingNow = (s == playHead && seq.isPlaying());
 
-            fillRect(bx, by, bw, bh, inRange ? th.panelDark : th.bg);
+            // Поставленная нота заливается гармоничным серым цветом (th.grid), пустая — темная
+            uint32_t cellBg = th.bg;
+            if (inRange) {
+                cellBg = st.active ? th.grid : th.panelDark;
+            }
+            fillRect(bx, by, bw, bh, cellBg);
 
             // Полоска бегущей головки воспроизведения сверху
             if (isPlayingNow && inRange) {
                 fillRect(bx + 1, by + 1, bw - 2, 3, th.mintAccent);
             }
 
+            // Контур и контрастный шрифт на поставленной ноте
             uint32_t borderCol = th.grid;
             uint32_t textCol = th.textDim;
 
             if (inRange) {
                 if (st.active) {
-                    borderCol = th.accentOrange;
-                    textCol = th.accentOrange;
+                    borderCol = st.accent ? th.accentOrange : th.borderLight;
+                    textCol   = st.accent ? th.accentOrange : th.textMain;
                 } else {
                     borderCol = th.grid;
-                    textCol = th.textDim;
+                    textCol   = th.textDim;
                 }
             }
 
@@ -567,10 +573,9 @@ private:
                 drawRect(bx + 2, by + 2, bw - 4, bh - 4, th.accentOrange);
             }
 
-            // Курсор фокуса секвенсора
+            // Курсор фокуса секвенсора (белая рамка)
             if (isCursor && seqFocused) {
                 drawRect(bx, by, bw, bh, th.textMain);
-                drawRect(bx + 1, by + 1, bw - 2, bh - 2, th.accentOrange);
             }
 
             // Номер шага
@@ -589,6 +594,7 @@ private:
 
             // Маркер реверса "R"
             if (st.tapeReverse || (st.plock.hasReverse && st.plock.tapeReverse)) {
+                fillRect(bx + 4, by + 31, 11, 10, th.panelDark);
                 drawRect(bx + 4, by + 31, 11, 10, th.mintAccent);
                 drawText(bx + 7, by + 32, "R", 1, th.mintAccent);
             }
@@ -600,6 +606,7 @@ private:
 
             // Маркер P-Lock "P"
             if (st.plock.hasPitch || st.plock.hasCutoff || st.plock.hasReverse) {
+                fillRect(bx + bw - 13, by + bh - 13, 10, 10, th.panelDark);
                 drawRect(bx + bw - 13, by + bh - 13, 10, 10, th.mintAccent);
                 drawText(bx + bw - 10, by + bh - 12, "P", 1, th.mintAccent);
             }
@@ -619,8 +626,9 @@ private:
         bool knobsFocused = (ui.focus == FocusZone::SYNTH_KNOBS);
         const ChannelParams& cp = preset.channels[ui.activeChannel];
 
+        // Рамка окна настроек инструмента: светло-серая при выделении
         fillRect(zoneX, zoneY, zoneW, zoneH, th.panel);
-        drawRect(zoneX, zoneY, zoneW, zoneH, (tabsFocused || knobsFocused) ? th.accentOrange : th.grid);
+        drawRect(zoneX, zoneY, zoneW, zoneH, (tabsFocused || knobsFocused) ? th.borderLight : th.grid);
 
         // --- Ярус 3: Две визуальные кнопки-вкладки над настройками инструмента ---
         constexpr int tabY = 218;
@@ -639,10 +647,10 @@ private:
 
             fillRect(tx, tabY, tabW, tabH, isCurrentPage ? th.panelDark : th.panel);
             uint32_t borderCol = isCurrentPage ? th.accentOrange : th.grid;
-            drawRect(tx, tabY, tabW, tabH, borderCol);
             if (isTabCursor) {
-                drawRect(tx + 1, tabY + 1, tabW - 2, tabH - 2, th.textMain);
+                borderCol = th.textMain;
             }
+            drawRect(tx, tabY, tabW, tabH, borderCol);
 
             drawTextCentered(tx + tabW / 2, tabY + 6, tabLabels[t], 1, isCurrentPage ? th.accentOrange : th.textDim);
         }
@@ -769,10 +777,10 @@ private:
         constexpr int my = (SCREEN_HEIGHT - mh) / 2 - 8;
 
         fillRect(mx, my, mw, mh, th.panel);
-        drawRect(mx, my, mw, mh, th.accentOrange);
+        drawRect(mx, my, mw, mh, th.borderLight);
         drawRect(mx + 2, my + 2, mw - 4, mh - 4, th.grid);
 
-        drawTextCentered(SCREEN_WIDTH / 2, my + 11, "NOISEBRICK DRUM - SYSTEM MENU", 1, th.accentOrange);
+        drawTextCentered(SCREEN_WIDTH / 2, my + 11, "NOISEBRICK DRUM - SYSTEM MENU", 1, th.textMain);
         fillRect(mx + 12, my + 24, mw - 24, 1, th.grid);
 
         char lineTheme[56];
@@ -818,10 +826,10 @@ private:
 
             if (sel) {
                 fillRect(mx + 14, iy - 1, mw - 28, 19, th.panelDark);
-                drawRect(mx + 14, iy - 1, mw - 28, 19, th.accentOrange);
+                drawRect(mx + 14, iy - 1, mw - 28, 19, th.mintAccent);
             }
 
-            uint32_t col = sel ? th.accentOrange : th.textMain;
+            uint32_t col = sel ? th.mintAccent : th.textMain;
             if (!sel && i == 4 && ui.isRecording) {
                 col = th.recActive;
             }
