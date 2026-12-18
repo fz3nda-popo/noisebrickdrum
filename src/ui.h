@@ -558,8 +558,8 @@ private:
 
             if (inRange) {
                 if (st.active) {
-                    borderCol = st.accent ? th.accentOrange : th.borderLight;
-                    textCol   = st.accent ? th.accentOrange : th.textMain;
+                    borderCol = st.accent ? th.textMain : th.borderLight;
+                    textCol   = th.textMain;
                 } else {
                     borderCol = th.grid;
                     textCol   = th.textDim;
@@ -568,10 +568,11 @@ private:
 
             drawRect(bx, by, bw, bh, borderCol);
 
-            // Акцентный шаг выделяется дополнительной внутренней оранжевой рамкой
+            // Акцентный шаг выделяется дополнительной внутренней белой рамкой
             if (st.active && st.accent && inRange) {
-                drawRect(bx + 2, by + 2, bw - 4, bh - 4, th.accentOrange);
+                drawRect(bx + 2, by + 2, bw - 4, bh - 4, th.textMain);
             }
+
 
             // Курсор фокуса секвенсора (белая рамка)
             if (isCursor && seqFocused) {
