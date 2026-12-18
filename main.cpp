@@ -357,7 +357,6 @@ void initFactoryPreset(int index, DrumPreset& preset, DrumSequencer& seq) {
             c2.source = SynthSource::MTL_6; c2.pitch = 76.0f; c2.shape = 0.65f; c2.decay = 0.18f;
             c2.distMode = DistMode::SOFT; c2.drive = 0.15f; c2.cutoff = 0.88f; c2.fltMode = FilterMode::HP;
             c2.revSend = 0.30f; c2.pan = 0.28f; c2.volume = 0.72f;
-            // Классический джазовый рисунок райда: 1, 5, 8, 9, 13, 16
             for (int s : {0, 4, 7, 8, 12, 15}) { c2.steps[s].active = true; c2.steps[s].accent = (s == 4 || s == 12); }
 
             ChannelParams& c3 = preset.channels[3];
@@ -1010,7 +1009,6 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
             } else if (app.ui.focus == FocusZone::PAGE_TABS) {
                 app.ui.activePage = app.ui.selectedTab;
             } else {
-                // Ручной триггер звука канала
                 SDL_LockAudio();
                 app.engine.triggerChannel(app.ui.activeChannel, cp, 1.0f);
                 SDL_UnlockAudio();
@@ -1085,7 +1083,6 @@ void handleButtonUp(AppContext& app, uint8_t btn) {
     }
 }
 
-// Обработка плавного непрерывного вращения крутилок при удержании L1/R1 или A+Left/Right
 void updateContinuousKnobTurn(AppContext& app) {
     if (app.ui.menuOpen || app.btnSelect) return;
 
@@ -1100,7 +1097,6 @@ void updateContinuousKnobTurn(AppContext& app) {
     }
 
     ++app.knobHoldFrames;
-    // Пауза 10 кадров (~160 мс) перед авто-вращением, затем плавное изменение каждые 2 кадра
     if (app.knobHoldFrames < 10 || (app.knobHoldFrames % 2) != 0) {
         return;
     }
@@ -1148,7 +1144,6 @@ int main(int argc, char* argv[]) {
     app.ui.backlightPct = app.backlight.getPercent();
     nb::scanAllPresetSlots(app.ui);
 
-    // Загружаем пользовательский P01* с диска или заводской пресет P01 [ELECTRO]
     if (!nb::loadPresetFromDisk(0, app.preset)) {
         nb::initFactoryPreset(0, app.preset, app.sequencer);
     }
@@ -1200,7 +1195,6 @@ int main(int argc, char* argv[]) {
                     break;
                 }
 
-                // Дублирование на клавиатуру для тестирования на ПК
                 case SDL_KEYDOWN:
                     switch (ev.key.keysym.sym) {
                         case SDLK_ESCAPE: app.running = false; break;
@@ -1245,7 +1239,6 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Плавное непрерывное вращение крутилок при удержании кнопок
         nb::updateContinuousKnobTurn(app);
 
         if (frameStart - lastCpuTick >= 500) {
