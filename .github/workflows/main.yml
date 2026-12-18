@@ -1,4 +1,4 @@
-name: Build NoiseBrick Drum (RG35XX Plus & Windows x64)
+name: Build NoiseBrick Drum for RG35XX Plus (ARM64)
 
 on:
   push:
@@ -7,10 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  # ==========================================================================
-  # 1. СБОРКА ПОД ANBERNIC RG35XX PLUS (KNULLI / ARM64)
-  # ==========================================================================
-  build-rg35xx-plus:
+  build:
     runs-on: ubuntu-latest
     container:
       image: ubuntu:22.04
@@ -34,77 +31,28 @@ jobs:
           apt-get update
           apt-get install -y g++-aarch64-linux-gnu make libsdl1.2-dev:arm64 libgcc-s1:arm64 libstdc++6:arm64
 
-      - name: Compile NoiseBrick Drum (ARM64)
+      - name: Compile NoiseBrick Drum
         run: make
 
-      - name: Prepare RG35XX Plus Package
+      - name: Prepare Release Package
         run: |
-          mkdir -p release_arm64/noisebrick_drum/presets_drum
-          mkdir -p release_arm64/noisebrick_drum/records
-          cp noisebrick_drum release_arm64/noisebrick_drum/
-          cp "NoiseBrick Drum.sh" release_arm64/
-          chmod +x "release_arm64/NoiseBrick Drum.sh" release_arm64/noisebrick_drum/noisebrick_drum
-          cd release_arm64 && zip -r ../NoiseBrick_Drum_RG35XXPlus_ARM64.zip .
+          mkdir -p release/noisebrick_drum/presets_drum
+          mkdir -p release/noisebrick_drum/records
+          cp noisebrick_drum release/noisebrick_drum/
+          cp "NoiseBrick Drum.sh" release/
+          chmod +x "release/NoiseBrick Drum.sh" release/noisebrick_drum/noisebrick_drum
+          cd release && zip -r ../NoiseBrick_Drum_RG35XXPlus_ARM64.zip .
 
-      - name: Upload RG35XX Plus Artifact
+      - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
           name: NoiseBrick_Drum_RG35XXPlus_ARM64
-          path: release_arm64/
+          path: release/
 
-      - name: Attach RG35XX Plus to GitHub Release
+      - name: Create GitHub Release (on tag)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: NoiseBrick_Drum_RG35XXPlus_ARM64.zip
+          files: |
+            NoiseBrick_Drum_RG35XXPlus_ARM64.zip
 
-  # ==========================================================================
-  # 2. СБОРКА ПОД WINDOWS 10/11 64-BIT (PORTABLE .EXE + DLL)
-  # ==========================================================================
-  build-windows:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup MSYS2 UCRT64 & SDL 1.2
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-sdl12-compat
-            zip
-
-      - name: Compile noisebrick_drum.exe
-        run: |
-          g++ -std=c++17 -O3 -Isrc main.cpp -o noisebrick_drum.exe -lmingw32 -lSDLmain -lSDL
-
-      - name: Package Portable Windows Release
-        run: |
-          mkdir -p release_win/presets_drum
-          mkdir -p release_win/records
-          cp noisebrick_drum.exe release_win/
-          cp /ucrt64/bin/SDL.dll release_win/
-          cp /ucrt64/bin/SDL2.dll release_win/
-          cp /ucrt64/bin/libstdc++-6.dll release_win/
-          cp /ucrt64/bin/libgcc_s_seh-1.dll release_win/
-          cp /ucrt64/bin/libwinpthread-1.dll release_win/
-          cd release_win && zip -r ../NoiseBrick_Drum_Win64.zip .
-
-      - name: Upload Windows Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NoiseBrick_Drum_Win64
-          path: release_win/
-
-      - name: Attach Windows Build to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: NoiseBrick_Drum_Win64.zip
