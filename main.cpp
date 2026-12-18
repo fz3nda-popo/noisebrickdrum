@@ -473,13 +473,11 @@ struct AppContext {
     bool btnR1     = false;
     bool btnL2     = false;
     bool btnR2     = false;
-    bool hatLeft   = false;
-    bool hatRight  = false;
-    bool running   = true;
 	bool hatUp     = false;
     bool hatDown   = false;
     bool hatLeft   = false;
     bool hatRight  = false;
+    bool running   = true;
     int navHoldFrames = 0;
 
 
@@ -1160,7 +1158,7 @@ void updateContinuousDpadNav(AppContext& app) {
     }
 }
 
-
+} // namespace nb
 // ============================================================================
 // ТОЧКА ВХОДА (MAIN LOOP 60 FPS ДЛЯ ANBERNIC RG35XX PLUS)
 // ============================================================================
