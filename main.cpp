@@ -21,7 +21,7 @@ namespace nb {
 // ============================================================================
 class WavRecorder {
 public:
-    static constexpr size_t RING_SAMPLES = 44100 * 2 * 4; // 4 секунды стерео-буфера
+    static constexpr size_t RING_SAMPLES = 44100 * 2 * 4;
 
     WavRecorder() : ring_(RING_SAMPLES, 0) {}
 
@@ -29,25 +29,30 @@ public:
         stop();
     }
 
-    bool start() {
+    bool start(char* outFileName, size_t outNameSize) {
         if (recording_.load()) return false;
 
         mkdir(RECORDS_DIR, 0755);
 
-        char path[128];
+        char fullPath[128];
+        char shortName[40];
         for (int idx = 1; idx <= 9999; ++idx) {
-            std::snprintf(path, sizeof(path), "%s/nb_drum_%04d.wav", RECORDS_DIR, idx);
-            FILE* test = std::fopen(path, "rb");
+            std::snprintf(shortName, sizeof(shortName), "nb_drum_%04d.wav", idx);
+            std::snprintf(fullPath, sizeof(fullPath), "%s/%s", RECORDS_DIR, shortName);
+            FILE* test = std::fopen(fullPath, "rb");
             if (!test) {
                 break;
             }
             std::fclose(test);
         }
 
-        file_ = std::fopen(path, "wb");
+        file_ = std::fopen(fullPath, "wb");
         if (!file_) return false;
 
-        // Резервируем 44 байта под заголовок RIFF/WAVE
+        if (outFileName && outNameSize > 0) {
+            std::snprintf(outFileName, outNameSize, "%s", shortName);
+        }
+
         uint8_t header[44]{};
         std::fwrite(header, 1, 44, file_);
 
@@ -77,14 +82,13 @@ public:
         return recording_.load();
     }
 
-    // Вызывается строго из аудио-коллбэка (без блокировок и аллокаций)
     inline void pushStereo(int16_t l, int16_t r) {
         if (!recording_.load(std::memory_order_relaxed)) return;
 
         size_t w = writePos_.load(std::memory_order_relaxed);
         size_t nextW = (w + 2) % RING_SAMPLES;
         if (nextW == readPos_.load(std::memory_order_acquire)) {
-            return; // Буфер переполнен, пропускаем сэмпл без блокировки
+            return;
         }
         ring_[w] = l;
         ring_[w + 1] = r;
@@ -119,7 +123,7 @@ private:
     static void writeWavHeader(FILE* f, uint32_t dataSize) {
         std::fseek(f, 0, SEEK_SET);
         uint32_t chunkSize = 36 + dataSize;
-        uint16_t audioFormat = 1; // PCM
+        uint16_t audioFormat = 1;
         uint16_t numChannels = 2;
         uint32_t sampleRate = SAMPLE_RATE;
         uint16_t bitsPerSample = 16;
@@ -225,98 +229,200 @@ private:
 };
 
 // ============================================================================
-// ИНИЦИАЛИЗАЦИЯ СТАРТОВОГО ПАТТЕРНА И РАБОТА С ПРЕСЕТАМИ НА ДИСКЕ
+// 5 ЗАВОДСКИХ ЖАНРОВЫХ ПРЕСЕТОВ (ELECTRO, DNB, HIPHOP, JAZZ, TRIPHOP)
 // ============================================================================
-void initDefaultPreset(DrumPreset& preset) {
+void initFactoryPreset(int index, DrumPreset& preset, DrumSequencer& seq) {
     preset = DrumPreset{};
-    preset.bpm = DEFAULT_BPM;
-    preset.swing = 0.08f;
+    preset.isSaved = false;
+    int genre = ((index >= 0 && index < NUM_FACTORY_PRESETS) ? index : 0);
 
-    // CH1: Индустриальная бочка (FM-SUB)
-    {
-        ChannelParams& c = preset.channels[0];
-        c.source = SynthSource::FM_SUB;
-        c.pitch = 34.0f;
-        c.shape = 0.65f;
-        c.decay = 0.34f;
-        c.distMode = DistMode::SOFT;
-        c.drive = 0.35f;
-        c.cutoff = 0.72f;
-        c.resonance = 0.22f;
-        c.fltMode = FilterMode::LP;
-        c.revSend = 0.05f;
-        c.volume = 0.90f;
-        for (int s : {0, 4, 8, 12, 14}) {
-            c.steps[s].active = true;
-            c.steps[s].accent = (s == 0 || s == 8);
+    switch (genre) {
+        case 0: { // P01: ELECTRO (128 BPM)
+            preset.bpm = 128.0f;
+            preset.swing = 0.06f;
+
+            ChannelParams& c0 = preset.channels[0];
+            c0.source = SynthSource::FM_SUB; c0.pitch = 34.0f; c0.shape = 0.68f; c0.decay = 0.34f;
+            c0.distMode = DistMode::SOFT; c0.drive = 0.35f; c0.cutoff = 0.72f; c0.resonance = 0.22f;
+            c0.fltMode = FilterMode::LP; c0.revSend = 0.04f; c0.volume = 0.90f;
+            for (int s : {0, 4, 8, 12, 14}) { c0.steps[s].active = true; c0.steps[s].accent = (s == 0 || s == 8); }
+
+            ChannelParams& c1 = preset.channels[1];
+            c1.source = SynthSource::X_MOD; c1.pitch = 50.0f; c1.shape = 0.45f; c1.decay = 0.28f;
+            c1.distMode = DistMode::HARD; c1.drive = 0.40f; c1.cutoff = 0.85f; c1.resonance = 0.25f;
+            c1.fltMode = FilterMode::BP; c1.revSend = 0.28f; c1.volume = 0.82f;
+            for (int s : {4, 12}) { c1.steps[s].active = true; c1.steps[s].accent = true; }
+            c1.steps[15].active = true; c1.steps[15].tapeReverse = true;
+
+            ChannelParams& c2 = preset.channels[2];
+            c2.source = SynthSource::MTL_6; c2.pitch = 66.0f; c2.shape = 0.75f; c2.decay = 0.14f;
+            c2.distMode = DistMode::FOLD; c2.drive = 0.30f; c2.cutoff = 0.80f; c2.resonance = 0.35f;
+            c2.fltMode = FilterMode::HP; c2.length = 13; c2.algo = RhythmAlgo::EUCLID; c2.euclidHits = 5;
+            c2.revSend = 0.22f; c2.pan = -0.25f; c2.volume = 0.72f;
+            seq.regenerateChannelPattern(c2, 2);
+
+            ChannelParams& c3 = preset.channels[3];
+            c3.source = SynthSource::NOI_W; c3.pitch = 74.0f; c3.shape = 0.82f; c3.decay = 0.10f;
+            c3.distMode = DistMode::BITS; c3.drive = 0.25f; c3.cutoff = 0.75f; c3.resonance = 0.20f;
+            c3.fltMode = FilterMode::HP; c3.revSend = 0.18f; c3.pan = 0.25f; c3.volume = 0.70f;
+            for (int s = 2; s < 16; s += 4) { c3.steps[s].active = true; c3.steps[s].accent = (s == 10); }
+            break;
         }
-    }
 
-    // CH2: Резкий FM/Noise снэр (X-MOD)
-    {
-        ChannelParams& c = preset.channels[1];
-        c.source = SynthSource::X_MOD;
-        c.pitch = 50.0f;
-        c.shape = 0.45f;
-        c.decay = 0.28f;
-        c.distMode = DistMode::HARD;
-        c.drive = 0.40f;
-        c.cutoff = 0.85f;
-        c.resonance = 0.25f;
-        c.fltMode = FilterMode::BP;
-        c.revSend = 0.28f;
-        c.volume = 0.82f;
-        for (int s : {4, 12}) {
-            c.steps[s].active = true;
-            c.steps[s].accent = true;
+        case 1: { // P02: DRUM N BASS (172 BPM)
+            preset.bpm = 172.0f;
+            preset.swing = 0.0f;
+
+            ChannelParams& c0 = preset.channels[0];
+            c0.source = SynthSource::FM_SUB; c0.pitch = 38.0f; c0.shape = 0.78f; c0.decay = 0.24f;
+            c0.distMode = DistMode::HARD; c0.drive = 0.45f; c0.cutoff = 0.78f; c0.resonance = 0.25f;
+            c0.revSend = 0.05f; c0.volume = 0.92f;
+            for (int s : {0, 10}) { c0.steps[s].active = true; c0.steps[s].accent = true; }
+
+            ChannelParams& c1 = preset.channels[1];
+            c1.source = SynthSource::NOI_P; c1.pitch = 54.0f; c1.shape = 0.62f; c1.decay = 0.22f;
+            c1.distMode = DistMode::HARD; c1.drive = 0.50f; c1.cutoff = 0.90f; c1.resonance = 0.30f;
+            c1.fltMode = FilterMode::BP; c1.revSend = 0.24f; c1.volume = 0.88f;
+            for (int s : {4, 12}) { c1.steps[s].active = true; c1.steps[s].accent = true; }
+            c1.steps[7].active = true; c1.steps[7].prob = StepProb::PROB_75;
+            c1.steps[9].active = true; c1.steps[9].prob = StepProb::PROB_75;
+            c1.steps[15].active = true; c1.steps[15].ratchet = RatchetMode::R_X2;
+
+            ChannelParams& c2 = preset.channels[2];
+            c2.source = SynthSource::NOI_W; c2.pitch = 80.0f; c2.shape = 0.88f; c2.decay = 0.07f;
+            c2.distMode = DistMode::SOFT; c2.drive = 0.20f; c2.cutoff = 0.85f; c2.fltMode = FilterMode::HP;
+            c2.revSend = 0.15f; c2.pan = 0.20f; c2.volume = 0.72f;
+            for (int s = 0; s < 16; s += 2) { c2.steps[s].active = true; c2.steps[s].accent = (s % 4 == 2); }
+            c2.steps[14].ratchet = RatchetMode::R_X2;
+
+            ChannelParams& c3 = preset.channels[3];
+            c3.source = SynthSource::X_MOD; c3.pitch = 30.0f; c3.shape = -0.55f; c3.decay = 0.42f;
+            c3.distMode = DistMode::FOLD; c3.drive = 0.55f; c3.cutoff = 0.55f; c3.resonance = 0.45f;
+            c3.revSend = 0.35f; c3.pan = -0.20f; c3.volume = 0.74f;
+            c3.steps[0].active = true; c3.steps[14].active = true; c3.steps[14].tapeReverse = true;
+            break;
         }
-        c.steps[15].active = true;
-        c.steps[15].tapeReverse = true;
-    }
 
-    // CH3: Металлический перкуссионный полиметр (MTL-6, LEN 13)
-    {
-        ChannelParams& c = preset.channels[2];
-        c.source = SynthSource::MTL_6;
-        c.pitch = 66.0f;
-        c.shape = 0.75f;
-        c.decay = 0.14f;
-        c.distMode = DistMode::FOLD;
-        c.drive = 0.30f;
-        c.cutoff = 0.80f;
-        c.resonance = 0.35f;
-        c.fltMode = FilterMode::HP;
-        c.length = 13;
-        c.algo = RhythmAlgo::EUCLID;
-        c.euclidHits = 5;
-        c.revSend = 0.22f;
-        c.pan = -0.25f;
-        c.volume = 0.72f;
-    }
+        case 2: { // P03: HIPHOP / BOOM-BAP (92 BPM, SWING 38%)
+            preset.bpm = 92.0f;
+            preset.swing = 0.38f;
 
-    // CH4: Индустриальный хаос-хэт/шум (NOI-W)
-    {
-        ChannelParams& c = preset.channels[3];
-        c.source = SynthSource::NOI_W;
-        c.pitch = 74.0f;
-        c.shape = 0.82f;
-        c.decay = 0.10f;
-        c.distMode = DistMode::BITS;
-        c.drive = 0.25f;
-        c.cutoff = 0.75f;
-        c.resonance = 0.20f;
-        c.fltMode = FilterMode::HP;
-        c.revSend = 0.18f;
-        c.pan = 0.25f;
-        c.volume = 0.70f;
-        for (int s = 2; s < 16; s += 4) {
-            c.steps[s].active = true;
-            c.steps[s].accent = (s == 10);
+            ChannelParams& c0 = preset.channels[0];
+            c0.source = SynthSource::FM_SUB; c0.pitch = 32.0f; c0.shape = 0.55f; c0.decay = 0.45f;
+            c0.distMode = DistMode::SOFT; c0.drive = 0.42f; c0.cutoff = 0.58f; c0.resonance = 0.18f;
+            c0.revSend = 0.03f; c0.volume = 0.94f;
+            for (int s : {0, 3, 7, 10, 11}) { c0.steps[s].active = true; c0.steps[s].accent = (s == 0 || s == 10); }
+
+            ChannelParams& c1 = preset.channels[1];
+            c1.source = SynthSource::NOI_P; c1.pitch = 48.0f; c1.shape = 0.50f; c1.decay = 0.30f;
+            c1.distMode = DistMode::BITS; c1.drive = 0.38f; c1.cutoff = 0.74f; c1.resonance = 0.22f;
+            c1.revSend = 0.32f; c1.volume = 0.86f;
+            for (int s : {4, 12}) { c1.steps[s].active = true; c1.steps[s].accent = true; }
+
+            ChannelParams& c2 = preset.channels[2];
+            c2.source = SynthSource::NOI_W; c2.pitch = 72.0f; c2.shape = 0.80f; c2.decay = 0.09f;
+            c2.distMode = DistMode::BITS; c2.drive = 0.32f; c2.cutoff = 0.70f; c2.fltMode = FilterMode::HP;
+            c2.revSend = 0.16f; c2.pan = -0.18f; c2.volume = 0.68f;
+            for (int s = 0; s < 16; s += 2) { c2.steps[s].active = true; c2.steps[s].accent = (s % 4 == 0); }
+
+            ChannelParams& c3 = preset.channels[3];
+            c3.source = SynthSource::COMB; c3.pitch = 43.0f; c3.shape = 0.20f; c3.decay = 0.48f;
+            c3.distMode = DistMode::SOFT; c3.drive = 0.25f; c3.cutoff = 0.50f; c3.resonance = 0.30f;
+            c3.revSend = 0.35f; c3.pan = 0.22f; c3.volume = 0.70f;
+            c3.steps[6].active = true; c3.steps[14].active = true;
+            c3.steps[14].plock.hasPitch = true; c3.steps[14].plock.pitchOffset = -5.0f;
+            break;
+        }
+
+        case 3: { // P04: EXPERIMENTAL JAZZ (116 BPM, SWING 45%, POLYMETRIC)
+            preset.bpm = 116.0f;
+            preset.swing = 0.45f;
+            preset.reverb.mix = 0.32f;
+            preset.reverb.size = 0.68f;
+
+            ChannelParams& c0 = preset.channels[0];
+            c0.source = SynthSource::COMB; c0.pitch = 36.0f; c0.shape = 0.35f; c0.decay = 0.42f;
+            c0.distMode = DistMode::SOFT; c0.drive = 0.20f; c0.cutoff = 0.62f; c0.resonance = 0.25f;
+            c0.scaleIndex = 4; c0.perlinAmt = 0.35f; c0.revSend = 0.18f; c0.volume = 0.85f;
+            for (int s : {0, 6, 9, 14}) { c0.steps[s].active = true; c0.steps[s].accent = (s == 0 || s == 9); }
+
+            ChannelParams& c1 = preset.channels[1];
+            c1.source = SynthSource::NOI_P; c1.pitch = 56.0f; c1.shape = 0.40f; c1.decay = 0.26f;
+            c1.distMode = DistMode::SOFT; c1.drive = 0.18f; c1.cutoff = 0.80f; c1.fltMode = FilterMode::BP;
+            c1.revSend = 0.36f; c1.pan = -0.22f; c1.volume = 0.76f;
+            for (int s : {3, 7, 11, 15}) { c1.steps[s].active = true; c1.steps[s].prob = StepProb::PROB_75; }
+            c1.steps[12].active = true; c1.steps[12].accent = true;
+
+            ChannelParams& c2 = preset.channels[2];
+            c2.source = SynthSource::MTL_6; c2.pitch = 76.0f; c2.shape = 0.65f; c2.decay = 0.18f;
+            c2.distMode = DistMode::SOFT; c2.drive = 0.15f; c2.cutoff = 0.88f; c2.fltMode = FilterMode::HP;
+            c2.revSend = 0.30f; c2.pan = 0.28f; c2.volume = 0.72f;
+            // Классический джазовый рисунок райда: 1, 5, 8, 9, 13, 16
+            for (int s : {0, 4, 7, 8, 12, 15}) { c2.steps[s].active = true; c2.steps[s].accent = (s == 4 || s == 12); }
+
+            ChannelParams& c3 = preset.channels[3];
+            c3.source = SynthSource::GRAN; c3.pitch = 60.0f; c3.shape = -0.35f; c3.decay = 0.50f;
+            c3.distMode = DistMode::RING; c3.drive = 0.22f; c3.cutoff = 0.65f; c3.length = 11;
+            c3.algo = RhythmAlgo::EUCLID; c3.euclidHits = 4; c3.revSend = 0.45f; c3.volume = 0.66f;
+            seq.regenerateChannelPattern(c3, 3);
+            break;
+        }
+
+        case 4: { // P05: TRIPHOP / DOWNTEMPO (84 BPM)
+            preset.bpm = 84.0f;
+            preset.swing = 0.22f;
+            preset.reverb.mix = 0.40f;
+            preset.reverb.size = 0.82f;
+            preset.reverb.cutoff = 0.48f;
+
+            ChannelParams& c0 = preset.channels[0];
+            c0.source = SynthSource::FM_SUB; c0.pitch = 30.0f; c0.shape = 0.48f; c0.decay = 0.58f;
+            c0.distMode = DistMode::SOFT; c0.drive = 0.48f; c0.cutoff = 0.52f; c0.resonance = 0.20f;
+            c0.revSend = 0.08f; c0.volume = 0.94f;
+            for (int s : {0, 6, 10}) { c0.steps[s].active = true; c0.steps[s].accent = (s == 0); }
+
+            ChannelParams& c1 = preset.channels[1];
+            c1.source = SynthSource::NOI_P; c1.pitch = 46.0f; c1.shape = -0.25f; c1.decay = 0.46f;
+            c1.distMode = DistMode::BITS; c1.drive = 0.44f; c1.cutoff = 0.68f; c1.resonance = 0.28f;
+            c1.revSend = 0.48f; c1.volume = 0.85f;
+            for (int s : {4, 12}) { c1.steps[s].active = true; c1.steps[s].accent = true; }
+            c1.steps[11].active = true; c1.steps[11].tapeReverse = true;
+
+            ChannelParams& c2 = preset.channels[2];
+            c2.source = SynthSource::NOI_W; c2.pitch = 68.0f; c2.shape = 0.72f; c2.decay = 0.12f;
+            c2.distMode = DistMode::SRAT; c2.drive = 0.35f; c2.cutoff = 0.66f; c2.fltMode = FilterMode::HP;
+            c2.revSend = 0.28f; c2.pan = -0.24f; c2.volume = 0.66f;
+            for (int s = 0; s < 16; s += 2) { c2.steps[s].active = true; c2.steps[s].prob = (s % 4 == 0) ? StepProb::PROB_100 : StepProb::PROB_75; }
+
+            ChannelParams& c3 = preset.channels[3];
+            c3.source = SynthSource::CHAOS; c3.pitch = 52.0f; c3.shape = -0.75f; c3.decay = 0.65f;
+            c3.distMode = DistMode::SOFT; c3.drive = 0.35f; c3.cutoff = 0.45f; c3.resonance = 0.40f;
+            c3.revSend = 0.55f; c3.pan = 0.24f; c3.volume = 0.68f;
+            c3.steps[15].active = true; c3.steps[15].tapeReverse = true;
+            break;
         }
     }
 }
 
-bool savePresetToDisk(int slotIndex, DrumPreset& preset) {
+// ============================================================================
+// РАБОТА С ФАЙЛАМИ ПРЕСЕТОВ НА ДИСКЕ (P01..P100)
+// ============================================================================
+bool checkPresetExistsOnDisk(int slotIndex) {
+    char path[128];
+    std::snprintf(path, sizeof(path), "%s/preset_%03d.bin", PRESETS_DIR, slotIndex + 1);
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+void scanAllPresetSlots(UiState& ui) {
+    for (int i = 0; i < MAX_PRESETS; ++i) {
+        ui.slotHasFile[i] = checkPresetExistsOnDisk(i);
+    }
+}
+
+bool savePresetToDisk(int slotIndex, DrumPreset& preset, UiState& ui) {
     mkdir(PRESETS_DIR, 0755);
     char path[128];
     std::snprintf(path, sizeof(path), "%s/preset_%03d.bin", PRESETS_DIR, slotIndex + 1);
@@ -325,7 +431,11 @@ bool savePresetToDisk(int slotIndex, DrumPreset& preset) {
     preset.isSaved = true;
     size_t written = std::fwrite(&preset, sizeof(DrumPreset), 1, f);
     std::fclose(f);
-    return written == 1;
+    if (written == 1) {
+        ui.slotHasFile[slotIndex] = true;
+        return true;
+    }
+    return false;
 }
 
 bool loadPresetFromDisk(int slotIndex, DrumPreset& preset) {
@@ -343,7 +453,6 @@ bool loadPresetFromDisk(int slotIndex, DrumPreset& preset) {
     }
     return false;
 }
-
 // ============================================================================
 // ГЛОБАЛЬНЫЙ КОНТЕКСТ ПРИЛОЖЕНИЯ И АУДИО-КОЛЛБЭК SDL 1.2
 // ============================================================================
@@ -359,12 +468,19 @@ struct AppContext {
 
     // Состояния зажатых модификаторов
     bool btnSelect = false;
+    bool btnA      = false;
     bool btnB      = false;
     bool btnL1     = false;
     bool btnR1     = false;
     bool btnL2     = false;
     bool btnR2     = false;
+    bool hatLeft   = false;
+    bool hatRight  = false;
     bool running   = true;
+
+    // Таймер плавного непрерывного вращения крутилок при удержании
+    int knobHoldDir    = 0;
+    int knobHoldFrames = 0;
 };
 
 void audioCallback(void* userdata, Uint8* stream, int lenBytes) {
@@ -396,11 +512,54 @@ void audioCallback(void* userdata, Uint8* stream, int lenBytes) {
 }
 
 // ============================================================================
-// РЕДАКТИРОВАНИЕ ПАРАМЕТРОВ КРУТИЛОК И ШАГОВ
+// УПРАВЛЕНИЕ ЗАПИСЬЮ WAV (ИЗ МЕНЮ ИЛИ ПО ГОРЯЧЕЙ КЛАВИШЕ)
 // ============================================================================
-void adjustActiveKnob(AppContext& app, int dir, bool fine) {
+void toggleWavRecording(AppContext& app) {
+    char toastBuf[64];
+    if (app.recorder.isRecording()) {
+        app.recorder.stop();
+        app.ui.isRecording = false;
+        std::snprintf(toastBuf, sizeof(toastBuf), "WAV SAVED: %s", app.ui.currentWavName);
+        app.ui.showToast(toastBuf, 150, false);
+    } else {
+        if (app.recorder.start(app.ui.currentWavName, sizeof(app.ui.currentWavName))) {
+            app.ui.isRecording = true;
+            std::snprintf(toastBuf, sizeof(toastBuf), "WAV REC STARTED -> %s", app.ui.currentWavName);
+            app.ui.showToast(toastBuf, 150, false);
+        } else {
+            app.ui.showToast("WAV REC ERROR: CANNOT WRITE FILE", 150, true);
+        }
+    }
+}
+
+// ============================================================================
+// ПЛАВНОЕ ВРАЩЕНИЕ КРУТИЛОК (МАСТЕР-РЕВЕРБ И ПАРАМЕТРЫ КАНАЛА)
+// ============================================================================
+void adjustReverbKnob(AppContext& app, int dir, bool fine) {
+    MasterReverbParams& rv = app.preset.reverb;
+    float step = fine ? 0.01f : 0.03f;
+
+    switch (app.ui.selectedRevKnob) {
+        case 0: // REV MIX
+            rv.mix = clampf(rv.mix + static_cast<float>(dir) * step, 0.0f, 1.0f);
+            break;
+        case 1: // REV SIZE
+            rv.size = clampf(rv.size + static_cast<float>(dir) * step, 0.05f, 0.98f);
+            break;
+        case 2: // REV FLT
+            rv.cutoff = clampf(rv.cutoff + static_cast<float>(dir) * step, 0.0f, 1.0f);
+            break;
+        case 3: { // FLT MODE (LP / BP / HP)
+            int m = (static_cast<int>(rv.fltMode) + dir + static_cast<int>(FilterMode::COUNT)) % static_cast<int>(FilterMode::COUNT);
+            rv.fltMode = static_cast<FilterMode>(m);
+            break;
+        }
+    }
+}
+
+void adjustSynthKnob(AppContext& app, int dir, bool fine) {
     ChannelParams& cp = app.preset.channels[app.ui.activeChannel];
-    float stepF = fine ? 0.01f : 0.05f;
+    float stepF = fine ? 0.01f : 0.03f;
     int knob = app.ui.selectedKnob;
 
     if (app.ui.activePage == 0) {
@@ -413,7 +572,7 @@ void adjustActiveKnob(AppContext& app, int dir, bool fine) {
             case 1: // PITCH
                 cp.pitch = clampf(cp.pitch + static_cast<float>(dir) * (fine ? 0.25f : 1.0f), 12.0f, 96.0f);
                 break;
-            case 2: // SHAPE (-1.0 .. +1.0)
+            case 2: // SHAPE
                 cp.shape = clampf(cp.shape + static_cast<float>(dir) * stepF * 2.0f, -1.0f, 1.0f);
                 break;
             case 3: // DECAY
@@ -430,18 +589,18 @@ void adjustActiveKnob(AppContext& app, int dir, bool fine) {
             case 6: // CUTOFF
                 cp.cutoff = clampf(cp.cutoff + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
                 break;
-            case 7: // RES/FLT (B + L2/R2 меняет режим LP/BP/HP, иначе резонанс)
+            case 7: // RES/FLT
                 if (fine) {
                     int m = (static_cast<int>(cp.fltMode) + dir + static_cast<int>(FilterMode::COUNT)) % static_cast<int>(FilterMode::COUNT);
                     cp.fltMode = static_cast<FilterMode>(m);
                 } else {
-                    cp.resonance = clampf(cp.resonance + static_cast<float>(dir) * 0.05f, 0.0f, 0.95f);
+                    cp.resonance = clampf(cp.resonance + static_cast<float>(dir) * stepF, 0.0f, 0.95f);
                 }
                 break;
         }
     } else {
         switch (knob) {
-            case 0: // LEN (1..16)
+            case 0: // LEN
                 cp.length = std::clamp(cp.length + dir, 1, MAX_STEPS);
                 if (cp.algo != RhythmAlgo::MAN) {
                     app.sequencer.regenerateChannelPattern(cp, app.ui.activeChannel);
@@ -451,6 +610,10 @@ void adjustActiveKnob(AppContext& app, int dir, bool fine) {
                 int v = (static_cast<int>(cp.algo) + dir + static_cast<int>(RhythmAlgo::COUNT)) % static_cast<int>(RhythmAlgo::COUNT);
                 cp.algo = static_cast<RhythmAlgo>(v);
                 app.sequencer.regenerateChannelPattern(cp, app.ui.activeChannel);
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), "%s: PATTERN GENERATED (%s)",
+                              CHANNEL_LABELS[app.ui.activeChannel], ALGO_NAMES[v]);
+                app.ui.showToast(msg, 110, false);
                 break;
             }
             case 2: { // RATCHET
@@ -477,24 +640,31 @@ void adjustActiveKnob(AppContext& app, int dir, bool fine) {
     }
 }
 
+// ============================================================================
+// СКВОЗНАЯ 2D-НАВИГАЦИЯ КРЕСТОВИНОЙ ПО ВСЕМ 4 ЯРУСАМ ЭКРАНА
+// ============================================================================
 void handleDirectionInput(AppContext& app, int dx, int dy) {
-    // Модальное меню
+    // 1. Навигация в основном всплывающем меню
     if (app.ui.menuOpen) {
         if (dy != 0) {
-            app.ui.menuCursor = (app.ui.menuCursor + dy + 5) % 5;
+            app.ui.menuCursor = (app.ui.menuCursor + dy + UiState::MENU_ITEM_COUNT) % UiState::MENU_ITEM_COUNT;
+            app.ui.overwriteConfirm = false;
         }
         if (dx != 0) {
+            app.ui.overwriteConfirm = false;
             if (app.ui.menuCursor == 0) {
                 app.ui.themeIndex = (app.ui.themeIndex + dx + NUM_THEMES) % NUM_THEMES;
+                char msg[48];
+                std::snprintf(msg, sizeof(msg), "THEME: %s", THEMES[app.ui.themeIndex].name);
+                app.ui.showToast(msg, 90, false);
             } else if (app.ui.menuCursor == 1) {
-                app.ui.presetIndex = (app.ui.presetIndex + dx + MAX_PRESETS) % MAX_PRESETS;
-                loadPresetFromDisk(app.ui.presetIndex, app.preset);
+                app.ui.menuSlotCursor = (app.ui.menuSlotCursor + dx + MAX_PRESETS) % MAX_PRESETS;
             }
         }
         return;
     }
 
-    // Select + D-Pad: редактирование BPM (±1 по Up/Down, ±10 по Left/Right)
+    // 2. Select + D-Pad: редактирование BPM (±1 по Up/Down, ±10 по Left/Right)
     if (app.btnSelect) {
         if (dy != 0) {
             app.preset.bpm = clampf(app.preset.bpm - static_cast<float>(dy) * 1.0f, MIN_BPM, MAX_BPM);
@@ -505,35 +675,104 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
         return;
     }
 
-    // Навигация между СЕКВЕНСОРОМ и КРУТИЛКАМИ
-    if (app.ui.focus == FocusArea::SEQUENCER) {
-        if (dx != 0) {
-            app.ui.selectedStep = (app.ui.selectedStep + dx + MAX_STEPS) % MAX_STEPS;
+    // 3. Модификаторы A / B + Left/Right для управления без бамперов
+    if (dx != 0 && app.ui.focus == FocusZone::SEQUENCER && app.btnB) {
+        ChannelParams& cp = app.preset.channels[app.ui.activeChannel];
+        StepData& step = cp.steps[app.ui.selectedStep];
+        SDL_LockAudio();
+        step.active = true;
+        step.plock.hasPitch = true;
+        step.plock.pitchOffset = clampf(step.plock.pitchOffset + static_cast<float>(dx) * 2.0f, -24.0f, 24.0f);
+        if (step.plock.pitchOffset <= -12.0f) {
+            step.plock.hasReverse = true;
+            step.plock.tapeReverse = true;
+        } else {
+            step.plock.hasReverse = false;
+            step.plock.tapeReverse = false;
         }
-        if (dy > 0) {
-            app.ui.focus = FocusArea::KNOBS;
-            app.ui.selectedKnob = std::clamp(app.ui.selectedStep / 4, 0, 3);
+        SDL_UnlockAudio();
+        char msg[64];
+        std::snprintf(msg, sizeof(msg), "STEP %02d: P-LOCK SAVED (PITCH %+d)",
+                      app.ui.selectedStep + 1, static_cast<int>(step.plock.pitchOffset));
+        app.ui.showToast(msg, 110, false);
+        return;
+    }
+
+    if (dx != 0 && (app.ui.focus == FocusZone::SYNTH_KNOBS || app.ui.focus == FocusZone::REVERB_KNOBS) && app.btnA) {
+        SDL_LockAudio();
+        if (app.ui.focus == FocusZone::REVERB_KNOBS) {
+            adjustReverbKnob(app, dx, app.btnB);
+        } else {
+            adjustSynthKnob(app, dx, app.btnB);
         }
-    } else {
-        if (dx != 0) {
-            int row = app.ui.selectedKnob / 4;
-            int col = (app.ui.selectedKnob % 4 + dx + 4) % 4;
-            app.ui.selectedKnob = row * 4 + col;
-        }
-        if (dy < 0) {
-            if (app.ui.selectedKnob >= 4) {
-                app.ui.selectedKnob -= 4;
-            } else {
-                app.ui.focus = FocusArea::SEQUENCER;
+        SDL_UnlockAudio();
+        return;
+    }
+
+    // 4. Сквозное перемещение по 4 ярусам экрана
+    switch (app.ui.focus) {
+        case FocusZone::REVERB_KNOBS:
+            if (dx != 0) {
+                app.ui.selectedRevKnob = (app.ui.selectedRevKnob + dx + 4) % 4;
             }
-        } else if (dy > 0 && app.ui.selectedKnob < 4) {
-            app.ui.selectedKnob += 4;
-        }
+            if (dy > 0) {
+                app.ui.focus = FocusZone::SEQUENCER;
+                app.ui.selectedStep = std::clamp(8 + app.ui.selectedRevKnob * 2, 0, MAX_STEPS - 1);
+            }
+            break;
+
+        case FocusZone::SEQUENCER:
+            if (dx != 0) {
+                app.ui.selectedStep = (app.ui.selectedStep + dx + MAX_STEPS) % MAX_STEPS;
+            }
+            if (dy < 0) {
+                app.ui.focus = FocusZone::REVERB_KNOBS;
+                app.ui.selectedRevKnob = std::clamp((app.ui.selectedStep - 8) / 2, 0, 3);
+            } else if (dy > 0) {
+                app.ui.focus = FocusZone::PAGE_TABS;
+                app.ui.selectedTab = app.ui.activePage;
+            }
+            break;
+
+        case FocusZone::PAGE_TABS:
+            if (dx != 0) {
+                app.ui.selectedTab = 1 - app.ui.selectedTab;
+                app.ui.activePage = app.ui.selectedTab;
+            }
+            if (dy < 0) {
+                app.ui.focus = FocusZone::SEQUENCER;
+            } else if (dy > 0) {
+                app.ui.focus = FocusZone::SYNTH_KNOBS;
+                app.ui.selectedKnob = (app.ui.selectedTab == 0) ? 0 : 2;
+            }
+            break;
+
+        case FocusZone::SYNTH_KNOBS:
+            if (dx != 0) {
+                int row = app.ui.selectedKnob / 4;
+                int col = (app.ui.selectedKnob % 4 + dx + 4) % 4;
+                app.ui.selectedKnob = row * 4 + col;
+            }
+            if (dy < 0) {
+                if (app.ui.selectedKnob >= 4) {
+                    app.ui.selectedKnob -= 4;
+                } else {
+                    app.ui.focus = FocusZone::PAGE_TABS;
+                    app.ui.selectedTab = app.ui.activePage;
+                }
+            } else if (dy > 0 && app.ui.selectedKnob < 4) {
+                app.ui.selectedKnob += 4;
+            }
+            break;
     }
 }
 
+// ============================================================================
+// ОБРАБОТКА НАЖАТИЯ И УДЕРЖАНИЯ КНОПОК (L1/R1 КРУТИЛКИ, L2/R2 КАНАЛЫ)
+// ============================================================================
 void handleButtonDown(AppContext& app, uint8_t btn) {
     if (btn == JOY_SELECT) { app.btnSelect = true; return; }
+    if (btn == JOY_A)      { app.btnA = true; }
     if (btn == JOY_B)      { app.btnB = true; }
     if (btn == JOY_L1)     { app.btnL1 = true; }
     if (btn == JOY_R1)     { app.btnR1 = true; }
@@ -552,41 +791,148 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         return;
     }
 
-    // Открытие / закрытие системного меню
-    if (btn == JOY_MENU) {
-        app.ui.menuOpen = !app.ui.menuOpen;
+    // Выход по Select + Start
+    if (app.btnSelect && btn == JOY_START) {
+        app.running = false;
         return;
     }
 
-    // Обработка действий внутри системного меню
+    // Открытие / закрытие основного всплывающего меню
+    if (btn == JOY_MENU) {
+        app.ui.menuOpen = !app.ui.menuOpen;
+        app.ui.overwriteConfirm = false;
+        if (app.ui.menuOpen) {
+            app.ui.menuSlotCursor = app.ui.presetIndex;
+            scanAllPresetSlots(app.ui);
+        }
+        return;
+    }
+
+    // Обработка действий внутри основного меню (10 пунктов)
     if (app.ui.menuOpen) {
         if (btn == JOY_B) {
             app.ui.menuOpen = false;
+            app.ui.overwriteConfirm = false;
         } else if (btn == JOY_A) {
-            if (app.ui.menuCursor == 0) {
-                app.ui.themeIndex = (app.ui.themeIndex + 1) % NUM_THEMES;
-            } else if (app.ui.menuCursor == 2) {
-                if (savePresetToDisk(app.ui.presetIndex, app.preset)) {
-                    app.ui.showToast("PRESET SAVED!");
+            int slot = app.ui.menuSlotCursor;
+            char msg[64];
+
+            switch (app.ui.menuCursor) {
+                case 0: // THEME
+                    app.ui.themeIndex = (app.ui.themeIndex + 1) % NUM_THEMES;
+                    std::snprintf(msg, sizeof(msg), "THEME: %s", THEMES[app.ui.themeIndex].name);
+                    app.ui.showToast(msg, 90, false);
+                    break;
+
+                case 1: // PRESET SLOT (циклическое перелистывание по A)
+                    app.ui.menuSlotCursor = (app.ui.menuSlotCursor + 1) % MAX_PRESETS;
+                    app.ui.overwriteConfirm = false;
+                    break;
+
+                case 2: { // LOAD PRESET FROM SLOT
+                    app.ui.overwriteConfirm = false;
+                    SDL_LockAudio();
+                    bool ok = loadPresetFromDisk(slot, app.preset);
+                    if (!ok && slot < NUM_FACTORY_PRESETS) {
+                        initFactoryPreset(slot, app.preset, app.sequencer);
+                        ok = true;
+                    }
+                    SDL_UnlockAudio();
+
+                    if (ok) {
+                        app.ui.presetIndex = slot;
+                        if (app.ui.slotHasFile[slot]) {
+                            std::snprintf(msg, sizeof(msg), "LOADED PRESET P%02d*", slot + 1);
+                        } else {
+                            std::snprintf(msg, sizeof(msg), "LOADED FACTORY P%02d [%s]", slot + 1, FACTORY_PRESET_NAMES[slot]);
+                        }
+                        app.ui.showToast(msg, 120, false);
+                        app.ui.menuOpen = false;
+                    } else {
+                        std::snprintf(msg, sizeof(msg), "SLOT P%02d IS EMPTY", slot + 1);
+                        app.ui.showToast(msg, 110, true);
+                    }
+                    break;
                 }
-                app.ui.menuOpen = false;
-            } else if (app.ui.menuCursor == 3) {
-                if (loadPresetFromDisk(app.ui.presetIndex, app.preset)) {
-                    app.ui.showToast("PRESET LOADED!");
-                } else {
-                    app.ui.showToast("SLOT EMPTY");
+
+                case 3: { // SAVE PRESET TO SLOT (с предупреждением при перезаписи *)
+                    if (app.ui.slotHasFile[slot] && !app.ui.overwriteConfirm) {
+                        app.ui.overwriteConfirm = true;
+                        std::snprintf(msg, sizeof(msg), "OVERWRITE SLOT P%02d*? PRESS [A] AGAIN TO CONFIRM", slot + 1);
+                        app.ui.showToast(msg, 240, true);
+                    } else {
+                        bool wasOverwrite = app.ui.slotHasFile[slot];
+                        if (savePresetToDisk(slot, app.preset, app.ui)) {
+                            app.ui.presetIndex = slot;
+                            app.ui.overwriteConfirm = false;
+                            if (wasOverwrite) {
+                                std::snprintf(msg, sizeof(msg), "OVERWRITTEN SLOT P%02d*", slot + 1);
+                            } else {
+                                std::snprintf(msg, sizeof(msg), "SAVED TO SLOT P%02d*", slot + 1);
+                            }
+                            app.ui.showToast(msg, 130, false);
+                            app.ui.menuOpen = false;
+                        } else {
+                            app.ui.showToast("SAVE ERROR: CHECK SD CARD", 130, true);
+                        }
+                    }
+                    break;
                 }
-                app.ui.menuOpen = false;
-            } else if (app.ui.menuCursor == 4) {
-                initDefaultPreset(app.preset);
-                app.ui.showToast("INITIALIZED DEFAULT");
-                app.ui.menuOpen = false;
+
+                case 4: // WAV RECORDING
+                    toggleWavRecording(app);
+                    app.ui.menuOpen = false;
+                    break;
+
+                case 5: // RND: CHANNEL SOUND ONLY
+                    SDL_LockAudio();
+                    app.sequencer.randomizeChannelSound(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
+                    SDL_UnlockAudio();
+                    std::snprintf(msg, sizeof(msg), "%s: SYNTH & DESTROY RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
+                    app.ui.showToast(msg, 120, false);
+                    app.ui.menuOpen = false;
+                    break;
+
+                case 6: // RND: CHANNEL FULL
+                    SDL_LockAudio();
+                    app.sequencer.randomizeChannelFull(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
+                    SDL_UnlockAudio();
+                    std::snprintf(msg, sizeof(msg), "%s: FULL CHANNEL & RHYTHM RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
+                    app.ui.showToast(msg, 120, false);
+                    app.ui.menuOpen = false;
+                    break;
+
+                case 7: // RND: GLOBAL CHAOS BLAST
+                    SDL_LockAudio();
+                    app.sequencer.randomizeGlobalChaos(app.preset);
+                    SDL_UnlockAudio();
+                    app.ui.showToast("GLOBAL CHAOS BLAST! ALL 4 CHANNELS REBUILT", 130, false);
+                    app.ui.menuOpen = false;
+                    break;
+
+                case 8: // RESET TO DEFAULT PRESET
+                    SDL_LockAudio();
+                    initFactoryPreset(app.ui.presetIndex, app.preset, app.sequencer);
+                    SDL_UnlockAudio();
+                    if (app.ui.presetIndex < NUM_FACTORY_PRESETS) {
+                        std::snprintf(msg, sizeof(msg), "RESET TO DEFAULT P%02d [%s]",
+                                      app.ui.presetIndex + 1, FACTORY_PRESET_NAMES[app.ui.presetIndex]);
+                    } else {
+                        std::snprintf(msg, sizeof(msg), "RESET TO DEFAULT PATTERN [ELECTRO]");
+                    }
+                    app.ui.showToast(msg, 130, false);
+                    app.ui.menuOpen = false;
+                    break;
+
+                case 9: // EXIT TO KNULLI
+                    app.running = false;
+                    break;
             }
         }
         return;
     }
 
-    // Проверка комбинации Live Chaos Hold (зажатие L1 + R1)
+    // Live Chaos Hold (зажатие L1 + R1)
     if (app.btnL1 && app.btnR1) {
         SDL_LockAudio();
         app.sequencer.beginLiveHold(app.preset);
@@ -594,40 +940,28 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         return;
     }
 
-    // Комбинации с зажатым SELECT
+    // Быстрые комбинации с зажатым SELECT
     if (app.btnSelect) {
+        char msg[64];
         if (btn == JOY_Y) {
             SDL_LockAudio();
             app.sequencer.randomizeChannelFull(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
             SDL_UnlockAudio();
-            app.ui.showToast("RND: CHANNEL FULL");
+            std::snprintf(msg, sizeof(msg), "%s: FULL CHANNEL & RHYTHM RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
+            app.ui.showToast(msg, 120, false);
         } else if (btn == JOY_A) {
             SDL_LockAudio();
             app.sequencer.randomizeChannelSound(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
             SDL_UnlockAudio();
-            app.ui.showToast("RND: CHANNEL SOUND");
+            std::snprintf(msg, sizeof(msg), "%s: SYNTH & DESTROY RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
+            app.ui.showToast(msg, 120, false);
         } else if (btn == JOY_B) {
             SDL_LockAudio();
             app.sequencer.randomizeGlobalChaos(app.preset);
             SDL_UnlockAudio();
-            app.ui.showToast("GLOBAL CHAOS BLAST!");
-        } else if (btn == JOY_L1) {
-            app.preset.reverb.mix = clampf(app.preset.reverb.mix - 0.05f, 0.0f, 1.0f);
-        } else if (btn == JOY_R1) {
-            app.preset.reverb.mix = clampf(app.preset.reverb.mix + 0.05f, 0.0f, 1.0f);
-        } else if (btn == JOY_L2) {
-            app.preset.reverb.cutoff = clampf(app.preset.reverb.cutoff - 0.05f, 0.0f, 1.0f);
-        } else if (btn == JOY_R2) {
-            app.preset.reverb.cutoff = clampf(app.preset.reverb.cutoff + 0.05f, 0.0f, 1.0f);
+            app.ui.showToast("GLOBAL CHAOS BLAST! ALL 4 CHANNELS REBUILT", 130, false);
         } else if (btn == JOY_X) {
-            if (app.recorder.isRecording()) {
-                app.recorder.stop();
-                app.ui.isRecording = false;
-                app.ui.showToast("WAV SAVED TO ./records");
-            } else if (app.recorder.start()) {
-                app.ui.isRecording = true;
-                app.ui.showToast("REC STARTED (44.1kHz)");
-            }
+            toggleWavRecording(app);
         }
         return;
     }
@@ -643,32 +977,40 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
             SDL_UnlockAudio();
             break;
 
-        case JOY_L1:
+        // L2 / R2: переключение активного канала (CH 1..4)
+        case JOY_L2:
             app.ui.activeChannel = (app.ui.activeChannel + NUM_CHANNELS - 1) % NUM_CHANNELS;
             break;
 
-        case JOY_R1:
+        case JOY_R2:
             app.ui.activeChannel = (app.ui.activeChannel + 1) % NUM_CHANNELS;
             break;
 
-        case JOY_X:
+        case JOY_X: {
             cp.muted = !cp.muted;
+            char msg[48];
+            std::snprintf(msg, sizeof(msg), "%s: %s", CHANNEL_LABELS[app.ui.activeChannel], cp.muted ? "MUTED" : "UNMUTED");
+            app.ui.showToast(msg, 80, false);
             break;
+        }
 
         case JOY_Y:
             app.ui.activePage = 1 - app.ui.activePage;
+            app.ui.selectedTab = app.ui.activePage;
             break;
 
         case JOY_A:
-            if (app.ui.focus == FocusArea::SEQUENCER) {
+            if (app.ui.focus == FocusZone::SEQUENCER) {
                 step.active = !step.active;
                 if (step.active) {
                     SDL_LockAudio();
                     app.engine.triggerChannel(app.ui.activeChannel, cp, step.accent ? 1.32f : 1.0f);
                     SDL_UnlockAudio();
                 }
+            } else if (app.ui.focus == FocusZone::PAGE_TABS) {
+                app.ui.activePage = app.ui.selectedTab;
             } else {
-                // Ручной триггер канала при фокусе на крутилках
+                // Ручной триггер звука канала
                 SDL_LockAudio();
                 app.engine.triggerChannel(app.ui.activeChannel, cp, 1.0f);
                 SDL_UnlockAudio();
@@ -676,18 +1018,21 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
             break;
 
         case JOY_B:
-            if (app.ui.focus == FocusArea::SEQUENCER && step.active) {
+            if (app.ui.focus == FocusZone::SEQUENCER && step.active) {
                 step.accent = !step.accent;
             }
             break;
 
-        case JOY_L2:
-        case JOY_R2: {
-            int dir = (btn == JOY_R2) ? 1 : -1;
+        // L1 / R1: вращение выбранной крутилки (с плавным автоповтором при удержании) или вероятность шага
+        case JOY_L1:
+        case JOY_R1: {
+            int dir = (btn == JOY_R1) ? 1 : -1;
+            app.knobHoldDir = dir;
+            app.knobHoldFrames = 0;
+
             SDL_LockAudio();
-            if (app.ui.focus == FocusArea::SEQUENCER) {
+            if (app.ui.focus == FocusZone::SEQUENCER) {
                 if (app.btnB) {
-                    // B + L2/R2: запись P-Lock на шаг (сдвиг питча + включение реверса при уходе в минус)
                     step.active = true;
                     step.plock.hasPitch = true;
                     step.plock.pitchOffset = clampf(step.plock.pitchOffset + static_cast<float>(dir) * 2.0f, -24.0f, 24.0f);
@@ -698,14 +1043,21 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                         step.plock.hasReverse = false;
                         step.plock.tapeReverse = false;
                     }
-                    app.ui.showToast("STEP P-LOCK WRITTEN");
+                    char msg[64];
+                    std::snprintf(msg, sizeof(msg), "STEP %02d: P-LOCK SAVED (PITCH %+d)",
+                                  app.ui.selectedStep + 1, static_cast<int>(step.plock.pitchOffset));
+                    app.ui.showToast(msg, 110, false);
                 } else {
-                    // L2/R2 на шаге: изменение вероятности 100% -> 75% -> 50% -> MUTE
                     int p = (static_cast<int>(step.prob) + dir + static_cast<int>(StepProb::COUNT)) % static_cast<int>(StepProb::COUNT);
                     step.prob = static_cast<StepProb>(p);
                 }
-            } else {
-                adjustActiveKnob(app, dir, app.btnB);
+            } else if (app.ui.focus == FocusZone::REVERB_KNOBS) {
+                adjustReverbKnob(app, dir, app.btnB);
+            } else if (app.ui.focus == FocusZone::SYNTH_KNOBS) {
+                adjustSynthKnob(app, dir, app.btnB);
+            } else if (app.ui.focus == FocusZone::PAGE_TABS) {
+                app.ui.selectedTab = 1 - app.ui.selectedTab;
+                app.ui.activePage = app.ui.selectedTab;
             }
             SDL_UnlockAudio();
             break;
@@ -718,19 +1070,48 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
 
 void handleButtonUp(AppContext& app, uint8_t btn) {
     if (btn == JOY_SELECT) app.btnSelect = false;
+    if (btn == JOY_A)      app.btnA = false;
     if (btn == JOY_B)      app.btnB = false;
-    if (btn == JOY_L1)     app.btnL1 = false;
-    if (btn == JOY_R1)     app.btnR1 = false;
+    if (btn == JOY_L1)     { app.btnL1 = false; if (app.knobHoldDir < 0) app.knobHoldDir = 0; }
+    if (btn == JOY_R1)     { app.btnR1 = false; if (app.knobHoldDir > 0) app.knobHoldDir = 0; }
     if (btn == JOY_L2)     app.btnL2 = false;
     if (btn == JOY_R2)     app.btnR2 = false;
 
-    // Отпускание L1 или R1 мгновенно возвращает паттерн из Live Chaos Hold
     if ((!app.btnL1 || !app.btnR1) && app.sequencer.isLiveHoldActive()) {
         SDL_LockAudio();
         app.sequencer.endLiveHold(app.preset);
         SDL_UnlockAudio();
-        app.ui.showToast("PATTERN RESTORED");
+        app.ui.showToast("ORIGINAL PATTERN RESTORED", 110, false);
     }
+}
+
+// Обработка плавного непрерывного вращения крутилок при удержании L1/R1 или A+Left/Right
+void updateContinuousKnobTurn(AppContext& app) {
+    if (app.ui.menuOpen || app.btnSelect) return;
+
+    int dir = app.knobHoldDir;
+    if (dir == 0 && app.btnA && (app.hatLeft || app.hatRight)) {
+        dir = app.hatRight ? 1 : -1;
+    }
+
+    if (dir == 0) {
+        app.knobHoldFrames = 0;
+        return;
+    }
+
+    ++app.knobHoldFrames;
+    // Пауза 10 кадров (~160 мс) перед авто-вращением, затем плавное изменение каждые 2 кадра
+    if (app.knobHoldFrames < 10 || (app.knobHoldFrames % 2) != 0) {
+        return;
+    }
+
+    SDL_LockAudio();
+    if (app.ui.focus == FocusZone::REVERB_KNOBS) {
+        adjustReverbKnob(app, dir, app.btnB);
+    } else if (app.ui.focus == FocusZone::SYNTH_KNOBS) {
+        adjustSynthKnob(app, dir, app.btnB);
+    }
+    SDL_UnlockAudio();
 }
 
 } // namespace nb
@@ -765,13 +1146,12 @@ int main(int argc, char* argv[]) {
     app.sequencer.init();
     app.backlight.init();
     app.ui.backlightPct = app.backlight.getPercent();
-    nb::initDefaultPreset(app.preset);
+    nb::scanAllPresetSlots(app.ui);
 
-    // Если есть сохраненный пресет P01 — загружаем его автоматически
-    nb::loadPresetFromDisk(0, app.preset);
-
-    // Генерируем начальный евклидов паттерн для CH3
-    app.sequencer.regenerateChannelPattern(app.preset.channels[2], 2);
+    // Загружаем пользовательский P01* с диска или заводской пресет P01 [ELECTRO]
+    if (!nb::loadPresetFromDisk(0, app.preset)) {
+        nb::initFactoryPreset(0, app.preset, app.sequencer);
+    }
 
     SDL_AudioSpec desired{};
     desired.freq     = nb::SAMPLE_RATE;
@@ -810,21 +1190,24 @@ int main(int argc, char* argv[]) {
                     nb::handleButtonUp(app, ev.jbutton.button);
                     break;
 
-                case SDL_JOYHATMOTION:
+                case SDL_JOYHATMOTION: {
+                    app.hatLeft  = (ev.jhat.value & SDL_HAT_LEFT) != 0;
+                    app.hatRight = (ev.jhat.value & SDL_HAT_RIGHT) != 0;
                     if (ev.jhat.value & SDL_HAT_UP)    nb::handleDirectionInput(app, 0, -1);
                     if (ev.jhat.value & SDL_HAT_DOWN)  nb::handleDirectionInput(app, 0, 1);
                     if (ev.jhat.value & SDL_HAT_LEFT)  nb::handleDirectionInput(app, -1, 0);
                     if (ev.jhat.value & SDL_HAT_RIGHT) nb::handleDirectionInput(app, 1, 0);
                     break;
+                }
 
-                // Дублирование на клавиатуру для удобного тестирования на ПК
+                // Дублирование на клавиатуру для тестирования на ПК
                 case SDL_KEYDOWN:
                     switch (ev.key.keysym.sym) {
                         case SDLK_ESCAPE: app.running = false; break;
                         case SDLK_UP:     nb::handleDirectionInput(app, 0, -1); break;
                         case SDLK_DOWN:   nb::handleDirectionInput(app, 0, 1); break;
-                        case SDLK_LEFT:   nb::handleDirectionInput(app, -1, 0); break;
-                        case SDLK_RIGHT:  nb::handleDirectionInput(app, 1, 0); break;
+                        case SDLK_LEFT:   app.hatLeft = true; nb::handleDirectionInput(app, -1, 0); break;
+                        case SDLK_RIGHT:  app.hatRight = true; nb::handleDirectionInput(app, 1, 0); break;
                         case SDLK_z:      nb::handleButtonDown(app, nb::JOY_A); break;
                         case SDLK_x:      nb::handleButtonDown(app, nb::JOY_B); break;
                         case SDLK_a:      nb::handleButtonDown(app, nb::JOY_Y); break;
@@ -843,6 +1226,9 @@ int main(int argc, char* argv[]) {
 
                 case SDL_KEYUP:
                     switch (ev.key.keysym.sym) {
+                        case SDLK_LEFT:   app.hatLeft = false; break;
+                        case SDLK_RIGHT:  app.hatRight = false; break;
+                        case SDLK_z:      nb::handleButtonUp(app, nb::JOY_A); break;
                         case SDLK_x:      nb::handleButtonUp(app, nb::JOY_B); break;
                         case SDLK_q:      nb::handleButtonUp(app, nb::JOY_L1); break;
                         case SDLK_w:      nb::handleButtonUp(app, nb::JOY_R1); break;
@@ -859,13 +1245,14 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Обновление статистики CPU раз в 500 мс
+        // Плавное непрерывное вращение крутилок при удержании кнопок
+        nb::updateContinuousKnobTurn(app);
+
         if (frameStart - lastCpuTick >= 500) {
             app.ui.cpuLoad = app.cpuMon.update();
             lastCpuTick = frameStart;
         }
 
-        // Отрисовка кадра
         if (SDL_MUSTLOCK(screen)) SDL_LockSurface(screen);
         app.renderer.render(static_cast<uint32_t*>(screen->pixels),
                             screen->pitch / 4,
