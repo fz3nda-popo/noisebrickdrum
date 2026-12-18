@@ -12,43 +12,53 @@
 namespace nb {
 
 // ============================================================================
-// СОСТОЯНИЕ ИНТЕРФЕЙСА И НАВИГАЦИИ
+// СОСТОЯНИЕ ИНТЕРФЕЙСА, НАВИГАЦИИ И СИСТЕМНОГО МЕНЮ
 // ============================================================================
 struct UiState {
-    int activeChannel   = 0;                    // 0..3
-    int activePage      = 0;                    // 0 = SYNTH & DESTROY, 1 = RHYTHM, CHAOS & SPACE
-    FocusArea focus     = FocusArea::SEQUENCER; // SEQUENCER или KNOBS
-    int selectedStep    = 0;                    // 0..15
-    int selectedKnob    = 0;                    // 0..7
-    int themeIndex      = 0;                    // 0 = ORION N5, 1 = MONO CHARCOAL
+    int activeChannel     = 0;                    // 0..3
+    int activePage        = 0;                    // 0 = SYNTH & DESTROY, 1 = RHYTHM & SPACE
+    FocusZone focus       = FocusZone::SEQUENCER; // Текущий ярус фокуса
+    int selectedRevKnob   = 0;                    // 0..3 (ярус REVERB_KNOBS)
+    int selectedStep      = 0;                    // 0..15 (ярус SEQUENCER)
+    int selectedTab       = 0;                    // 0..1 (ярус PAGE_TABS)
+    int selectedKnob      = 0;                    // 0..7 (ярус SYNTH_KNOBS)
+    int themeIndex        = 0;                    // 0 = ORION N5, 1 = MONO CHARCOAL
 
-    int presetIndex     = 0;                    // 0..99 (P01..P100)
-    bool menuOpen       = false;                // Модальное меню пресетов и тем
-    int menuCursor      = 0;                    // 0 = THEME, 1 = PRESET SLOT, 2 = SAVE, 3 = LOAD, 4 = INIT
+    // Управление пресетами P01..P100
+    int presetIndex       = 0;                    // Текущий активный слот (0..99)
+    int menuSlotCursor    = 0;                    // Просматриваемый в меню слот (0..99)
+    std::array<bool, MAX_PRESETS> slotHasFile{};  // Флаг наличия файла на SD-карте (*)
+    bool overwriteConfirm = false;                // Режим ожидания второго нажатия A для перезаписи
 
-    bool isRecording    = false;
-    float cpuLoad       = 0.0f;                 // 0.0 .. 100.0 %
-    int backlightPct    = 80;
+    // Основное всплывающее меню (10 пунктов)
+    static constexpr int MENU_ITEM_COUNT = 10;
+    bool menuOpen         = false;
+    int menuCursor        = 0;
 
-    // Кольцевой буфер для мини-осциллографа в шапке
+    bool isRecording      = false;
+    char currentWavName[40]{};
+    float cpuLoad         = 0.0f;
+    int backlightPct      = 80;
+
+    // Кольцевой буфер мини-осциллографа
     std::array<float, SCOPE_SAMPLES> scopeBuf{};
-    int scopeWriteIdx   = 0;
+    int scopeWriteIdx_    = 0;
 
-    // Строка статуса во всплывающем тосте (например, "SAVED P01", "CHAOS BLAST!")
-    char statusToast[48]{};
-    int toastTimerFrames = 0;
+    // Всплывающее мятное уведомление в футере
+    char statusToast[64]{};
+    int toastTimerFrames  = 0;
+    bool toastIsWarning   = false; // Пульсирующая рамка для предупреждения перезаписи
 
-    void showToast(const char* msg, int frames = 90) {
+    void showToast(const char* msg, int frames = 120, bool warning = false) {
         std::snprintf(statusToast, sizeof(statusToast), "%s", msg);
         toastTimerFrames = frames;
+        toastIsWarning = warning;
     }
 
     void pushScopeSample(float s) {
         scopeBuf[scopeWriteIdx_] = clampf(s, -1.0f, 1.0f);
         scopeWriteIdx_ = (scopeWriteIdx_ + 1) % SCOPE_SAMPLES;
     }
-
-    int scopeWriteIdx_ = 0;
 };
 
 // ============================================================================
@@ -126,7 +136,6 @@ static constexpr uint8_t FONT_5X7[64][5] = {
 // ============================================================================
 class DrumRenderer {
 public:
-    // Главная функция отрисовки кадра в буфер пикселей SDL_Surface (640x480)
     void render(uint32_t* pixels,
                 int pitchPixels,
                 const DrumPreset& preset,
@@ -137,37 +146,44 @@ public:
         pitch_ = pitchPixels;
         const ThemePalette& th = THEMES[ui.themeIndex % NUM_THEMES];
 
-        // 1. Заливка основного фона
+        // 1. Основной фон
         fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, th.bg);
 
         // 2. Верхняя панель (y: 0..34)
         renderTopBar(preset, ui, th);
 
-        // 3. Панель вкладок каналов и мастер-реверберации (y: 38..106)
+        // 3. Ярус 1: Вкладки каналов и активные крутилки реверберации (y: 38..106)
         renderChannelsAndReverbBar(preset, engine, ui, th);
 
-        // 4. Центральная зона: 4 полиметрических трека + крупная сетка 16 шагов (y: 112..210)
+        // 4. Ярус 2: 4 обзорных трека + сетка 16 шагов секвенсора (y: 111..208)
         renderSequencerZone(preset, seq, ui, th);
 
-        // 5. Нижняя зона: 2 ряда по 4 дуговые крутилки (y: 216..452)
+        // 5. Ярусы 3 и 4: Визуальные вкладки страниц + 8 крутилок инструмента (y: 213..452)
         renderKnobsZone(preset, ui, th);
 
-        // 6. Футер с подсказками и индикаторами состояния (y: 456..479)
-        renderFooter(seq, ui, th);
-
-        // 7. Модальное окно меню (если открыто кнопкой Menu)
+        // 6. Модальное окно основного меню (если открыто)
         if (ui.menuOpen) {
             renderMenuModal(preset, ui, th);
         }
+
+        // 7. Футер по центру (поверх всего, чтобы мятные предупреждения были видны и в меню!)
+        renderFooter(seq, ui, th);
+
+#ifdef TARGET_RG35XX_OG
+        for (int y = 0; y < SCREEN_HEIGHT / 2; ++y) {
+            uint32_t* topRow = pixels_ + y * pitch_;
+            uint32_t* botRow = pixels_ + (SCREEN_HEIGHT - 1 - y) * pitch_;
+            for (int x = 0; x < SCREEN_WIDTH; ++x) {
+                std::swap(topRow[x], botRow[SCREEN_WIDTH - 1 - x]);
+            }
+        }
+#endif
     }
 
 private:
     uint32_t* pixels_ = nullptr;
     int pitch_ = SCREEN_WIDTH;
 
-    // ------------------------------------------------------------------------
-    // БАЗОВЫЕ ГРАФИЧЕСКИЕ ПРИМИТИВЫ
-    // ------------------------------------------------------------------------
     inline void putPixel(int x, int y, uint32_t color) {
         if (static_cast<unsigned>(x) < static_cast<unsigned>(SCREEN_WIDTH) &&
             static_cast<unsigned>(y) < static_cast<unsigned>(SCREEN_HEIGHT)) {
@@ -217,7 +233,6 @@ private:
         }
     }
 
-    // Фирменная толстая дуговая крутилка NoiseBrick 2.0 (bgArc)
     void drawBgArc(int cx, int cy, int radius, int thickness, float startDeg, float endDeg, uint32_t color) {
         if (endDeg < startDeg) return;
         float stepDeg = 1.8f;
@@ -234,52 +249,58 @@ private:
         }
     }
 
-    // Отрисовка полной крутилки с заголовком, дугой, указателем и значением
+    // Отрисовка дуговой крутилки: при выделении — темный блок + оранжевая рамка + оранжевый текст
     void drawKnob(int cx, int cy, int radius,
+                  int boxHalfW, int boxTopPad, int boxBotPad,
                   const char* label,
                   const char* valueStr,
                   float normVal,
                   bool bipolar,
                   bool selected,
-                  uint32_t accentColor,
                   const ThemePalette& th) {
         normVal = clampf(normVal, 0.0f, 1.0f);
 
-        // Подсветка рамки выбранной крутилки
+        int bx = cx - boxHalfW;
+        int by = cy - radius - boxTopPad;
+        int bw = boxHalfW * 2;
+        int bh = radius * 2 + boxTopPad + boxBotPad;
+
         if (selected) {
-            drawRect(cx - radius - 14, cy - radius - 15, (radius + 14) * 2, (radius + 17) * 2, accentColor);
+            fillRect(bx, by, bw, bh, th.panelDark);
+            drawRect(bx, by, bw, bh, th.accentOrange);
         }
 
-        // Углы дуги: от 135° (левый низ) до 405° (правый низ) = 270° хода
         constexpr float startDeg = 135.0f;
         constexpr float spanDeg  = 270.0f;
         constexpr float endDeg   = startDeg + spanDeg;
 
-        // Фоновая трек-дуга
-        drawBgArc(cx, cy, radius, 4, startDeg, endDeg, th.panelDark);
+        // Фоновая трек-дуга (темно-серая)
+        drawBgArc(cx, cy, radius, 4, startDeg, endDeg, th.bg);
+        drawBgArc(cx, cy, radius, 3, startDeg, endDeg, th.grid);
 
-        // Активная цветная дуга
+        // Активная дуга (оранжевая)
         float valDeg = startDeg + normVal * spanDeg;
+        uint32_t arcCol = selected ? th.accentOrange : th.accentAmber;
         if (bipolar) {
             float centerDeg = startDeg + spanDeg * 0.5f;
             if (valDeg >= centerDeg) {
-                drawBgArc(cx, cy, radius, 4, centerDeg, valDeg, accentColor);
+                drawBgArc(cx, cy, radius, 4, centerDeg, valDeg, arcCol);
             } else {
-                drawBgArc(cx, cy, radius, 4, valDeg, centerDeg, accentColor);
+                drawBgArc(cx, cy, radius, 4, valDeg, centerDeg, arcCol);
             }
         } else {
-            drawBgArc(cx, cy, radius, 4, startDeg, valDeg, accentColor);
+            drawBgArc(cx, cy, radius, 4, startDeg, valDeg, arcCol);
         }
 
-        // Стрелка-указатель от центра к ободу
+        // Указатель от центра к ободу
         float rad = valDeg * (PI_F / 180.0f);
         int tipX = cx + static_cast<int>(std::round(std::cos(rad) * static_cast<float>(radius - 5)));
         int tipY = cy + static_cast<int>(std::round(std::sin(rad) * static_cast<float>(radius - 5)));
-        drawLine(cx, cy, tipX, tipY, selected ? th.textMain : accentColor);
+        drawLine(cx, cy, tipX, tipY, selected ? th.accentOrange : th.textMain);
 
-        // Подпись сверху и значение снизу
-        drawTextCentered(cx, cy - radius - 11, label, 1, selected ? th.textMain : th.textDim);
-        drawTextCentered(cx, cy + radius + 5, valueStr, 1, selected ? accentColor : th.textMain);
+        // Заголовок сверху и значение снизу
+        drawTextCentered(cx, cy - radius - 11, label, 1, selected ? th.accentOrange : th.textDim);
+        drawTextCentered(cx, cy + radius + 5, valueStr, 1, selected ? th.accentOrange : th.textMain);
     }
 
     void drawChar(int x, int y, char c, int scale, uint32_t color) {
@@ -313,6 +334,7 @@ private:
 
     void drawTextCentered(int cx, int y, const char* str, int scale, uint32_t color) {
         int len = static_cast<int>(std::strlen(str));
+        if (len == 0) return;
         int totalW = len * 6 * scale - scale;
         drawText(cx - totalW / 2, y, str, scale, color);
     }
@@ -324,43 +346,46 @@ private:
         fillRect(0, 0, SCREEN_WIDTH, 34, th.panel);
         fillRect(0, 34, SCREEN_WIDTH, 1, th.grid);
 
-        uint32_t chCol = th.chAccent[ui.activeChannel];
+        // Оранжевый заголовок
+        drawText(8, 7, "NOISEBRICK", 1, th.accentOrange);
+        drawText(8, 19, "DRUM 4CH", 1, th.textDim);
 
-        // Логотип проекта
-        drawText(8, 7, "NOISEBRICK", 1, th.textMain);
-        drawText(8, 19, "DRUM 4CH", 1, chCol);
-
-        // Номер пресета P01..P100
-        char pBuf[16];
-        std::snprintf(pBuf, sizeof(pBuf), "P%02d%c", ui.presetIndex + 1, preset.isSaved ? '*' : ' ');
-        fillRect(84, 6, 46, 22, th.panelDark);
-        drawRect(84, 6, 46, 22, th.grid);
-        drawText(90, 13, pBuf, 1, th.textMain);
+        // Индикатор текущего пресета (с * если сохранен, или названием жанра)
+        char pBuf[24];
+        bool saved = ui.slotHasFile[ui.presetIndex];
+        if (!saved && ui.presetIndex < NUM_FACTORY_PRESETS) {
+            std::snprintf(pBuf, sizeof(pBuf), "P%02d:%s", ui.presetIndex + 1, FACTORY_PRESET_NAMES[ui.presetIndex]);
+        } else {
+            std::snprintf(pBuf, sizeof(pBuf), "P%02d%c", ui.presetIndex + 1, saved ? '*' : ' ');
+        }
+        fillRect(76, 6, 74, 22, th.panelDark);
+        drawRect(76, 6, 74, 22, th.grid);
+        drawTextCentered(113, 13, pBuf, 1, saved ? th.mintAccent : th.accentOrange);
 
         // Индикатор записи WAV
         if (ui.isRecording) {
-            fillRect(138, 6, 42, 22, th.recActive);
-            drawText(144, 13, "REC", 1, 0xFFFFFFFF);
+            fillRect(156, 6, 36, 22, th.panelDark);
+            drawRect(156, 6, 36, 22, th.recActive);
+            drawTextCentered(174, 13, "REC", 1, th.recActive);
         } else {
-            fillRect(138, 6, 42, 22, th.panelDark);
-            drawRect(138, 6, 42, 22, th.grid);
-            drawText(144, 13, "WAV", 1, th.textDim);
+            fillRect(156, 6, 36, 22, th.panelDark);
+            drawRect(156, 6, 36, 22, th.grid);
+            drawTextCentered(174, 13, "WAV", 1, th.textDim);
         }
 
-        // Крупно BPM
+        // Крупно BPM и SWING
         char bpmBuf[24];
         std::snprintf(bpmBuf, sizeof(bpmBuf), "BPM:%3d", static_cast<int>(std::round(preset.bpm)));
-        drawText(192, 10, bpmBuf, 2, th.textMain);
+        drawText(202, 10, bpmBuf, 2, th.textMain);
 
-        // Крупно SWING
         char swgBuf[24];
         std::snprintf(swgBuf, sizeof(swgBuf), "SWG:%2d%%", static_cast<int>(std::round(preset.swing * 100.0f)));
-        drawText(290, 10, swgBuf, 2, chCol);
+        drawText(298, 10, swgBuf, 2, th.accentOrange);
 
-        // Мини-осциллограф (x: 394..544, y: 4..30)
-        constexpr int scopeX = 394;
+        // Мини-осциллограф
+        constexpr int scopeX = 400;
         constexpr int scopeY = 4;
-        constexpr int scopeW = 148;
+        constexpr int scopeW = 142;
         constexpr int scopeH = 26;
         fillRect(scopeX, scopeY, scopeW, scopeH, th.panelDark);
         drawRect(scopeX, scopeY, scopeW, scopeH, th.grid);
@@ -374,13 +399,13 @@ private:
             int px = scopeX + 2 + (i * (scopeW - 4)) / (SCOPE_SAMPLES - 1);
             int py = midY - static_cast<int>(s * static_cast<float>(scopeH / 2 - 2));
             if (i > 0) {
-                drawLine(prevX, prevY, px, py, chCol);
+                drawLine(prevX, prevY, px, py, th.accentOrange);
             }
             prevX = px;
             prevY = py;
         }
 
-        // Загрузка CPU и уровень подсветки справа
+        // Загрузка CPU и подсветка
         char cpuBuf[24];
         std::snprintf(cpuBuf, sizeof(cpuBuf), "CPU:%2d%%", static_cast<int>(std::round(ui.cpuLoad)));
         drawText(552, 7, cpuBuf, 1, (ui.cpuLoad > 80.0f) ? th.recActive : th.textMain);
@@ -391,13 +416,12 @@ private:
     }
 
     // ------------------------------------------------------------------------
-    // 2. ПАНЕЛЬ ВКЛАДОК КАНАЛОВ И МАСТЕР-РЕВЕРБЕРАЦИИ (y: 38..106)
+    // 2. ЯРУС 1: ВКЛАДКИ КАНАЛОВ И КРУТИЛКИ РЕВЕРБЕРАЦИИ (y: 38..106)
     // ------------------------------------------------------------------------
     void renderChannelsAndReverbBar(const DrumPreset& preset,
                                     const DrumEngine& engine,
                                     const UiState& ui,
                                     const ThemePalette& th) {
-        // Слева: 4 вкладки каналов (x: 6..358, y: 38..106)
         constexpr int tabW = 84;
         constexpr int tabH = 66;
         constexpr int tabGap = 4;
@@ -406,45 +430,44 @@ private:
             int tx = 6 + ch * (tabW + tabGap);
             int ty = 39;
             bool isSelected = (ui.activeChannel == ch);
-            uint32_t acc = th.chAccent[ch];
             const ChannelParams& cp = preset.channels[ch];
 
-            fillRect(tx, ty, tabW, tabH, isSelected ? th.panel : th.panelDark);
-            drawRect(tx, ty, tabW, tabH, isSelected ? acc : th.grid);
-            if (isSelected) {
-                fillRect(tx, ty, tabW, 3, acc);
-            }
+            // Активная кнопка канала: темный фон + оранжевая рамка + оранжевый текст
+            fillRect(tx, ty, tabW, tabH, isSelected ? th.panelDark : th.panel);
+            drawRect(tx, ty, tabW, tabH, isSelected ? th.accentOrange : th.grid);
 
-            // Имя канала [1:KICK] и источник синтеза
-            drawText(tx + 6, ty + 8, CHANNEL_LABELS[ch], 1, isSelected ? th.textMain : th.textDim);
-            drawText(tx + 6, ty + 20, SOURCE_NAMES[static_cast<int>(cp.source)], 1, acc);
+            drawText(tx + 6, ty + 8, CHANNEL_LABELS[ch], 1, isSelected ? th.accentOrange : th.textDim);
+            drawText(tx + 6, ty + 20, SOURCE_NAMES[static_cast<int>(cp.source)], 1, isSelected ? th.textMain : th.textDim);
 
-            // Индикатор MUTE или полиметрической длины
             if (cp.muted) {
-                fillRect(tx + 6, ty + 33, 42, 11, th.recActive);
-                drawText(tx + 12, ty + 35, "MUTE", 1, 0xFFFFFFFF);
+                fillRect(tx + 6, ty + 33, 42, 11, th.panelDark);
+                drawRect(tx + 6, ty + 33, 42, 11, th.recActive);
+                drawText(tx + 12, ty + 35, "MUTE", 1, th.recActive);
             } else {
                 char lenBuf[16];
                 std::snprintf(lenBuf, sizeof(lenBuf), "LEN:%02d", cp.length);
                 drawText(tx + 6, ty + 35, lenBuf, 1, th.textDim);
             }
 
-            // Визуальный VU-бар триггера канала внизу вкладки
+            // Индикатор триггера канала
             float trig = engine.getTriggerLevel(ch);
             int barW = static_cast<int>(trig * static_cast<float>(tabW - 12));
             fillRect(tx + 6, ty + 52, tabW - 12, 6, th.bg);
-            if (barW > 0) {
-                fillRect(tx + 6, ty + 52, barW, 6, acc);
+            drawRect(tx + 6, ty + 52, tabW - 12, 6, th.grid);
+            if (barW > 2) {
+                fillRect(tx + 7, ty + 53, barW - 2, 4, isSelected ? th.accentOrange : th.mintAccent);
             }
         }
 
-        // Справа: Панель общей реверберации (x: 362..634, y: 39..105)
+        // Справа: Ярус 1 — Активный блок крутилок мастер-реверберации
         constexpr int revX = 362;
         constexpr int revY = 39;
         constexpr int revW = 272;
         constexpr int revH = 66;
+        bool revFocused = (ui.focus == FocusZone::REVERB_KNOBS);
+
         fillRect(revX, revY, revW, revH, th.panel);
-        drawRect(revX, revY, revW, revH, th.grid);
+        drawRect(revX, revY, revW, revH, revFocused ? th.accentOrange : th.grid);
 
         const MasterReverbParams& rv = preset.reverb;
         char vMix[12], vSize[12], vFlt[12];
@@ -454,14 +477,15 @@ private:
 
         float fltModeNorm = static_cast<float>(rv.fltMode) / static_cast<float>(static_cast<int>(FilterMode::COUNT) - 1);
 
-        drawKnob(revX + 35,  revY + 34, 15, "REV MIX",  vMix,  rv.mix,    false, false, th.revAccent, th);
-        drawKnob(revX + 102, revY + 34, 15, "REV SIZE", vSize, rv.size,   false, false, th.revAccent, th);
-        drawKnob(revX + 169, revY + 34, 15, "REV FLT",  vFlt,  rv.cutoff, false, false, th.revAccent, th);
-        drawKnob(revX + 236, revY + 34, 15, "FLT MODE", FILTER_NAMES[static_cast<int>(rv.fltMode)], fltModeNorm, false, false, th.revAccent, th);
+        constexpr int rCols[4] = { revX + 35, revX + 102, revX + 169, revX + 236 };
+        drawKnob(rCols[0], revY + 34, 14, 30, 14, 14, "REV MIX",  vMix,  rv.mix,    false, revFocused && ui.selectedRevKnob == 0, th);
+        drawKnob(rCols[1], revY + 34, 14, 30, 14, 14, "REV SIZE", vSize, rv.size,   false, revFocused && ui.selectedRevKnob == 1, th);
+        drawKnob(rCols[2], revY + 34, 14, 30, 14, 14, "REV FLT",  vFlt,  rv.cutoff, false, revFocused && ui.selectedRevKnob == 2, th);
+        drawKnob(rCols[3], revY + 34, 14, 30, 14, 14, "FLT MODE", FILTER_NAMES[static_cast<int>(rv.fltMode)], fltModeNorm, false, revFocused && ui.selectedRevKnob == 3, th);
     }
 
     // ------------------------------------------------------------------------
-    // 3. ЦЕНТРАЛЬНАЯ ЗОНА: ОБЗОР ПОЛИМЕТРИИ И СЕТКА 16 ШАГОВ (y: 112..210)
+    // 3. ЯРУС 2: ОБЗОР ПОЛИМЕТРИИ И СЕТКА 16 ШАГОВ СЕКВЕНСОРА (y: 111..208)
     // ------------------------------------------------------------------------
     void renderSequencerZone(const DrumPreset& preset,
                              const DrumSequencer& seq,
@@ -470,147 +494,175 @@ private:
         constexpr int zoneX = 6;
         constexpr int zoneY = 111;
         constexpr int zoneW = 628;
-        constexpr int zoneH = 100;
+        constexpr int zoneH = 97;
 
-        bool seqFocused = (ui.focus == FocusArea::SEQUENCER);
-        uint32_t activeAcc = th.chAccent[ui.activeChannel];
+        bool seqFocused = (ui.focus == FocusZone::SEQUENCER);
 
         fillRect(zoneX, zoneY, zoneW, zoneH, th.panel);
-        drawRect(zoneX, zoneY, zoneW, zoneH, seqFocused ? activeAcc : th.grid);
+        drawRect(zoneX, zoneY, zoneW, zoneH, seqFocused ? th.accentOrange : th.grid);
 
-        // Верхняя часть (y: 115..143): 4 тонкие обзорные полиметрические полоски всех каналов
         constexpr int stripStartX = 14;
         constexpr int stripW = 612;
-        constexpr int cellStepW = stripW / MAX_STEPS; // 38 px на шаг
+        constexpr int cellStepW = stripW / MAX_STEPS;
 
+        // Верхняя часть: 4 обзорные полоски полиметрии
         for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
             int sy = 115 + ch * 7;
             const ChannelParams& cp = preset.channels[ch];
             int playStep = seq.getCurrentStep(ch);
-            uint32_t cAcc = th.chAccent[ch];
 
             for (int s = 0; s < MAX_STEPS; ++s) {
                 int sx = stripStartX + s * cellStepW;
                 if (s >= cp.length) {
-                    // Шаги за пределами полиметрической длины дорожки
                     fillRect(sx + 1, sy, cellStepW - 3, 5, th.bg);
                 } else if (s == playStep && seq.isPlaying()) {
-                    fillRect(sx + 1, sy, cellStepW - 3, 5, th.textMain);
+                    fillRect(sx + 1, sy, cellStepW - 3, 5, th.mintAccent);
                 } else if (cp.steps[s].active) {
-                    fillRect(sx + 1, sy, cellStepW - 3, 5, cp.muted ? th.textDim : cAcc);
+                    fillRect(sx + 1, sy, cellStepW - 3, 5, cp.muted ? th.textDim : th.accentOrange);
                 } else {
                     fillRect(sx + 1, sy, cellStepW - 3, 5, th.panelDark);
                 }
             }
         }
 
-        // Нижняя часть (y: 147..206): крупная сетка из 16 шагов активного канала
+        // Нижняя часть: 16 шагов активного канала (темные кнопки, оранжевые рамки и текст)
         const ChannelParams& curCh = preset.channels[ui.activeChannel];
         int playHead = seq.getCurrentStep(ui.activeChannel);
 
         for (int s = 0; s < MAX_STEPS; ++s) {
             int bx = stripStartX + s * cellStepW;
-            int by = 147;
+            int by = 146;
             int bw = cellStepW - 3;
-            int bh = 58;
+            int bh = 56;
 
             const StepData& st = curCh.steps[s];
             bool inRange = (s < curCh.length);
             bool isCursor = (ui.selectedStep == s);
             bool isPlayingNow = (s == playHead && seq.isPlaying());
 
-            // Фон ячейки шага
-            uint32_t bgCol = inRange ? th.panelDark : th.bg;
-            if (st.active && inRange) {
-                bgCol = st.accent ? activeAcc : th.grid;
-            }
-            fillRect(bx, by, bw, bh, bgCol);
+            // Фон ячейки всегда строгий темный
+            fillRect(bx, by, bw, bh, inRange ? th.panelDark : th.bg);
 
-            // Индикатор бегущей головки воспроизведения сверху ячейки
+            // Полоска бегущей головки воспроизведения сверху
             if (isPlayingNow && inRange) {
-                fillRect(bx, by, bw, 4, th.textMain);
+                fillRect(bx + 1, by + 1, bw - 2, 3, th.mintAccent);
             }
 
-            // Рамка курсора выбранного шага
-            if (isCursor) {
-                drawRect(bx, by, bw, bh, seqFocused ? th.textMain : activeAcc);
-                if (seqFocused) {
-                    drawRect(bx + 1, by + 1, bw - 2, bh - 2, th.textMain);
+            // Рамки и текст: активный шаг — оранжевый контур и текст, неактивный — серый
+            uint32_t borderCol = th.grid;
+            uint32_t textCol = th.textDim;
+
+            if (inRange) {
+                if (st.active) {
+                    borderCol = th.accentOrange;
+                    textCol = th.accentOrange;
+                } else {
+                    borderCol = th.grid;
+                    textCol = th.textDim;
                 }
-            } else {
-                drawRect(bx, by, bw, bh, inRange ? th.grid : th.panelDark);
             }
 
-            // Номер шага (01..16)
+            drawRect(bx, by, bw, bh, borderCol);
+
+            // Акцентный шаг выделяется дополнительной внутренней оранжевой рамкой
+            if (st.active && st.accent && inRange) {
+                drawRect(bx + 2, by + 2, bw - 4, bh - 4, th.accentOrange);
+            }
+
+            // Курсор фокуса секвенсора
+            if (isCursor && seqFocused) {
+                drawRect(bx, by, bw, bh, th.textMain);
+                drawRect(bx + 1, by + 1, bw - 2, bh - 2, th.accentOrange);
+            }
+
+            // Номер шага
             char numBuf[4];
             std::snprintf(numBuf, sizeof(numBuf), "%02d", s + 1);
-            uint32_t txtCol = (st.active && st.accent && inRange) ? th.bg : (inRange ? th.textMain : th.textDim);
-            drawText(bx + 4, by + 7, numBuf, 1, txtCol);
+            drawText(bx + 4, by + 7, numBuf, 1, textCol);
 
-            // Маркеры атрибутов шага:
-            // Вероятность (100% / 75% / 50% / MUTE)
+            // Вероятность
             if (st.active && inRange) {
                 const char* pShort = "100";
                 if (st.prob == StepProb::PROB_75) pShort = "75%";
                 else if (st.prob == StepProb::PROB_50) pShort = "50%";
                 else if (st.prob == StepProb::PROB_MUTE) pShort = "MUT";
-                drawText(bx + 4, by + 19, pShort, 1, txtCol);
+                drawText(bx + 4, by + 19, pShort, 1, textCol);
             }
 
-            // Флаг буферного реверса шага ("R")
+            // Маркер реверса "R"
             if (st.tapeReverse || (st.plock.hasReverse && st.plock.tapeReverse)) {
-                fillRect(bx + 4, by + 31, 11, 10, th.pLockFlag);
-                drawText(bx + 7, by + 32, "R", 1, th.bg);
+                drawRect(bx + 4, by + 31, 11, 10, th.mintAccent);
+                drawText(bx + 7, by + 32, "R", 1, th.mintAccent);
             }
 
-            // Флаг ратчета шага ("x2".."x8")
+            // Маркер ратчета
             if (st.ratchet != RatchetMode::R_X1) {
-                drawText(bx + 18, by + 32, RATCHET_NAMES[static_cast<int>(st.ratchet)], 1, txtCol);
+                drawText(bx + 18, by + 32, RATCHET_NAMES[static_cast<int>(st.ratchet)], 1, textCol);
             }
 
-            // Маркер наличия P-Lock ("P") в правом нижнем углу шага
+            // Маркер P-Lock "P"
             if (st.plock.hasPitch || st.plock.hasCutoff || st.plock.hasReverse) {
-                fillRect(bx + bw - 13, by + bh - 13, 10, 10, th.pLockFlag);
-                drawText(bx + bw - 10, by + bh - 12, "P", 1, th.bg);
+                drawRect(bx + bw - 13, by + bh - 13, 10, 10, th.mintAccent);
+                drawText(bx + bw - 10, by + bh - 12, "P", 1, th.mintAccent);
             }
         }
     }
 
     // ------------------------------------------------------------------------
-    // 4. НИЖНЯЯ ЗОНА: 2 РЯДА ПО 4 ДУГОВЫЕ КРУТИЛКИ (y: 216..452)
+    // 4. ЯРУСЫ 3 И 4: ВИЗУАЛЬНЫЕ ВКЛАДКИ СТРАНИЦ + 8 КРУТИЛОК (y: 213..452)
     // ------------------------------------------------------------------------
     void renderKnobsZone(const DrumPreset& preset, const UiState& ui, const ThemePalette& th) {
         constexpr int zoneX = 6;
-        constexpr int zoneY = 216;
+        constexpr int zoneY = 213;
         constexpr int zoneW = 628;
-        constexpr int zoneH = 236;
+        constexpr int zoneH = 239;
 
-        bool knobsFocused = (ui.focus == FocusArea::KNOBS);
-        uint32_t acc = th.chAccent[ui.activeChannel];
+        bool tabsFocused  = (ui.focus == FocusZone::PAGE_TABS);
+        bool knobsFocused = (ui.focus == FocusZone::SYNTH_KNOBS);
         const ChannelParams& cp = preset.channels[ui.activeChannel];
 
         fillRect(zoneX, zoneY, zoneW, zoneH, th.panel);
-        drawRect(zoneX, zoneY, zoneW, zoneH, knobsFocused ? acc : th.grid);
+        drawRect(zoneX, zoneY, zoneW, zoneH, (tabsFocused || knobsFocused) ? th.accentOrange : th.grid);
 
-        // Заголовок активной страницы крутилок
-        if (ui.activePage == 0) {
-            drawText(16, 222, "PAGE 1/2 : SYNTH & DESTROY", 1, acc);
-        } else {
-            drawText(16, 222, "PAGE 2/2 : RHYTHM, CHAOS & SPACE", 1, acc);
+        // --- Ярус 3: Две визуальные кнопки-вкладки над настройками инструмента ---
+        constexpr int tabY = 218;
+        constexpr int tabH = 20;
+        constexpr int tabW = 240;
+
+        const char* tabLabels[2] = {
+            "1. SYNTH & DESTROY",
+            "2. RHYTHM & SPACE"
+        };
+
+        for (int t = 0; t < 2; ++t) {
+            int tx = 14 + t * (tabW + 8);
+            bool isCurrentPage = (ui.activePage == t);
+            bool isTabCursor   = (tabsFocused && ui.selectedTab == t);
+
+            fillRect(tx, tabY, tabW, tabH, isCurrentPage ? th.panelDark : th.panel);
+            uint32_t borderCol = isCurrentPage ? th.accentOrange : th.grid;
+            drawRect(tx, tabY, tabW, tabH, borderCol);
+            if (isTabCursor) {
+                drawRect(tx + 1, tabY + 1, tabW - 2, tabH - 2, th.textMain);
+            }
+
+            drawTextCentered(tx + tabW / 2, tabY + 6, tabLabels[t], 1, isCurrentPage ? th.accentOrange : th.textDim);
         }
 
-        // Индикатор шкалы канала справа в заголовке крутилок
+        // Индикатор шкалы канала справа от вкладок
         char scBuf[32];
         std::snprintf(scBuf, sizeof(scBuf), "SCALE:%s", SCALES[cp.scaleIndex % NUM_SCALES].name);
-        drawText(510, 222, scBuf, 1, th.textDim);
+        drawText(518, 224, scBuf, 1, th.textDim);
 
-        // Координаты центров 8 крутилок (2 ряда по 4)
+        // Разделительная серая линия под вкладками
+        fillRect(zoneX + 1, 242, zoneW - 2, 1, th.grid);
+
+        // --- Ярус 4: 8 крутилок инструмента (2 ряда по 4) ---
         constexpr int colX[4] = { 92, 244, 396, 548 };
-        constexpr int rowY[2] = { 284, 394 };
-        constexpr int knobR   = 28;
+        constexpr int rowY[2] = { 295, 400 };
+        constexpr int knobR   = 27;
 
         if (ui.activePage == 0) {
-            // --- PAGE 0: SRC, PITCH, SHAPE, DECAY / DIST, DRIVE, CUTOFF, RES/FLT ---
             char vPitch[16], vShape[16], vDecay[16], vDrive[16], vCut[16], vRes[16];
             std::snprintf(vPitch, sizeof(vPitch), "%.1f", cp.pitch);
             std::snprintf(vShape, sizeof(vShape), "%+d%%", static_cast<int>(std::round(cp.shape * 100.0f)));
@@ -624,17 +676,16 @@ private:
             float nShape = (cp.shape + 1.0f) * 0.5f;
             float nDist  = static_cast<float>(cp.distMode) / static_cast<float>(static_cast<int>(DistMode::COUNT) - 1);
 
-            drawKnob(colX[0], rowY[0], knobR, "SRC",     SOURCE_NAMES[static_cast<int>(cp.source)], nSrc,   false, knobsFocused && ui.selectedKnob == 0, acc, th);
-            drawKnob(colX[1], rowY[0], knobR, "PITCH",   vPitch, nPitch, false, knobsFocused && ui.selectedKnob == 1, acc, th);
-            drawKnob(colX[2], rowY[0], knobR, "SHAPE",   vShape, nShape, true,  knobsFocused && ui.selectedKnob == 2, acc, th);
-            drawKnob(colX[3], rowY[0], knobR, "DECAY",   vDecay, cp.decay, false, knobsFocused && ui.selectedKnob == 3, acc, th);
+            drawKnob(colX[0], rowY[0], knobR, 56, 15, 16, "SRC",     SOURCE_NAMES[static_cast<int>(cp.source)], nSrc,   false, knobsFocused && ui.selectedKnob == 0, th);
+            drawKnob(colX[1], rowY[0], knobR, 56, 15, 16, "PITCH",   vPitch, nPitch, false, knobsFocused && ui.selectedKnob == 1, th);
+            drawKnob(colX[2], rowY[0], knobR, 56, 15, 16, "SHAPE",   vShape, nShape, true,  knobsFocused && ui.selectedKnob == 2, th);
+            drawKnob(colX[3], rowY[0], knobR, 56, 15, 16, "DECAY",   vDecay, cp.decay, false, knobsFocused && ui.selectedKnob == 3, th);
 
-            drawKnob(colX[0], rowY[1], knobR, "DIST",    DIST_NAMES[static_cast<int>(cp.distMode)], nDist, false, knobsFocused && ui.selectedKnob == 4, acc, th);
-            drawKnob(colX[1], rowY[1], knobR, "DRIVE",   vDrive, cp.drive,     false, knobsFocused && ui.selectedKnob == 5, acc, th);
-            drawKnob(colX[2], rowY[1], knobR, "CUTOFF",  vCut,   cp.cutoff,    false, knobsFocused && ui.selectedKnob == 6, acc, th);
-            drawKnob(colX[3], rowY[1], knobR, "RES/FLT", vRes,   cp.resonance, false, knobsFocused && ui.selectedKnob == 7, acc, th);
+            drawKnob(colX[0], rowY[1], knobR, 56, 15, 16, "DIST",    DIST_NAMES[static_cast<int>(cp.distMode)], nDist, false, knobsFocused && ui.selectedKnob == 4, th);
+            drawKnob(colX[1], rowY[1], knobR, 56, 15, 16, "DRIVE",   vDrive, cp.drive,     false, knobsFocused && ui.selectedKnob == 5, th);
+            drawKnob(colX[2], rowY[1], knobR, 56, 15, 16, "CUTOFF",  vCut,   cp.cutoff,    false, knobsFocused && ui.selectedKnob == 6, th);
+            drawKnob(colX[3], rowY[1], knobR, 56, 15, 16, "RES/FLT", vRes,   cp.resonance, false, knobsFocused && ui.selectedKnob == 7, th);
         } else {
-            // --- PAGE 1: LEN, ALGO, RATCHET, REV.STEP / PERLIN, REV SND, PAN, VOL ---
             char vLen[16], vRevSt[16], vPerl[16], vRevSnd[16], vPan[16], vVol[16];
             std::snprintf(vLen,    sizeof(vLen),    "%d",   cp.length);
             std::snprintf(vRevSt,  sizeof(vRevSt),  "%d%%", static_cast<int>(std::round(cp.revStepProb * 100.0f)));
@@ -648,82 +699,140 @@ private:
             float nRatch = static_cast<float>(cp.ratchet) / static_cast<float>(static_cast<int>(RatchetMode::COUNT) - 1);
             float nPan   = (cp.pan + 1.0f) * 0.5f;
 
-            drawKnob(colX[0], rowY[0], knobR, "LEN",      vLen, nLen, false, knobsFocused && ui.selectedKnob == 0, acc, th);
-            drawKnob(colX[1], rowY[0], knobR, "ALGO",     ALGO_NAMES[static_cast<int>(cp.algo)], nAlgo, false, knobsFocused && ui.selectedKnob == 1, acc, th);
-            drawKnob(colX[2], rowY[0], knobR, "RATCHET",  RATCHET_NAMES[static_cast<int>(cp.ratchet)], nRatch, false, knobsFocused && ui.selectedKnob == 2, acc, th);
-            drawKnob(colX[3], rowY[0], knobR, "REV.STEP", vRevSt, cp.revStepProb, false, knobsFocused && ui.selectedKnob == 3, acc, th);
+            drawKnob(colX[0], rowY[0], knobR, 56, 15, 16, "LEN",      vLen, nLen, false, knobsFocused && ui.selectedKnob == 0, th);
+            drawKnob(colX[1], rowY[0], knobR, 56, 15, 16, "ALGO",     ALGO_NAMES[static_cast<int>(cp.algo)], nAlgo, false, knobsFocused && ui.selectedKnob == 1, th);
+            drawKnob(colX[2], rowY[0], knobR, 56, 15, 16, "RATCHET",  RATCHET_NAMES[static_cast<int>(cp.ratchet)], nRatch, false, knobsFocused && ui.selectedKnob == 2, th);
+            drawKnob(colX[3], rowY[0], knobR, 56, 15, 16, "REV.STEP", vRevSt, cp.revStepProb, false, knobsFocused && ui.selectedKnob == 3, th);
 
-            drawKnob(colX[0], rowY[1], knobR, "PERLIN",   vPerl,   cp.perlinAmt, false, knobsFocused && ui.selectedKnob == 4, acc, th);
-            drawKnob(colX[1], rowY[1], knobR, "REV SND",  vRevSnd, cp.revSend,   false, knobsFocused && ui.selectedKnob == 5, acc, th);
-            drawKnob(colX[2], rowY[1], knobR, "PAN",      vPan,    nPan,         true,  knobsFocused && ui.selectedKnob == 6, acc, th);
-            drawKnob(colX[3], rowY[1], knobR, "VOL",      vVol,    cp.volume,    false, knobsFocused && ui.selectedKnob == 7, acc, th);
+            drawKnob(colX[0], rowY[1], knobR, 56, 15, 16, "PERLIN",   vPerl,   cp.perlinAmt, false, knobsFocused && ui.selectedKnob == 4, th);
+            drawKnob(colX[1], rowY[1], knobR, 56, 15, 16, "REV SND",  vRevSnd, cp.revSend,   false, knobsFocused && ui.selectedKnob == 5, th);
+            drawKnob(colX[2], rowY[1], knobR, 56, 15, 16, "PAN",      vPan,    nPan,         true,  knobsFocused && ui.selectedKnob == 6, th);
+            drawKnob(colX[3], rowY[1], knobR, 56, 15, 16, "VOL",      vVol,    cp.volume,    false, knobsFocused && ui.selectedKnob == 7, th);
         }
     }
 
     // ------------------------------------------------------------------------
-    // 5. ФУТЕР С ПОДСКАЗКАМИ И СТАТУСОМ (y: 456..479)
+    // 5. ФУТЕР ПО ЦЕНТРУ + МЯТНЫЕ ВСПЛЫВАЮЩИЕ УВЕДОМЛЕНИЯ (y: 456..479)
     // ------------------------------------------------------------------------
     void renderFooter(const DrumSequencer& seq, UiState& ui, const ThemePalette& th) {
         fillRect(0, 456, SCREEN_WIDTH, 24, th.panel);
         fillRect(0, 456, SCREEN_WIDTH, 1, th.grid);
 
+        // Активный Live Hold перекрывает футер мятной плашкой
         if (seq.isLiveHoldActive()) {
-            fillRect(6, 459, 628, 18, th.recActive);
-            drawTextCentered(SCREEN_WIDTH / 2, 464, "LIVE CHAOS HOLD ACTIVE (RELEASE L1+R1 TO RESTORE)", 1, 0xFFFFFFFF);
+            fillRect(6, 458, 628, 20, th.mintBg);
+            drawRect(6, 458, 628, 20, th.mintAccent);
+            drawTextCentered(SCREEN_WIDTH / 2, 464, "LIVE CHAOS HOLD ACTIVE - RELEASE L1+R1 TO RESTORE", 1, th.mintAccent);
             return;
         }
 
+        // Фирменная мятная плашка уведомлений о важных событиях и предупреждениях
         if (ui.toastTimerFrames > 0) {
             --ui.toastTimerFrames;
-            drawText(10, 464, ui.statusToast, 1, th.pLockFlag);
+            fillRect(6, 458, 628, 20, th.mintBg);
+            bool showBorder = true;
+            if (ui.toastIsWarning && ((ui.toastTimerFrames / 10) % 2 == 1)) {
+                showBorder = false;
+            }
+            if (showBorder) {
+                drawRect(6, 458, 628, 20, th.mintAccent);
+            }
+            drawTextCentered(SCREEN_WIDTH / 2, 464, ui.statusToast, 1, th.mintAccent);
             return;
         }
 
-        if (ui.focus == FocusArea::SEQUENCER) {
-            drawText(8, 464, "[A]STEP [B]ACC [B+L2/R2]PLOCK [L2/R2]PROB [Y]PAGE [SEL+Y/A/B]RND", 1, th.textDim);
-        } else {
-            drawText(8, 464, "[L2/R2]EDIT [B+L2/R2]FINE [X]MUTE [Y]PAGE [L1+R1]HOLD [SEL+X]REC", 1, th.textDim);
+        // Спокойное состояние: контекстные подсказки строго по центру
+        if (ui.menuOpen) {
+            drawTextCentered(SCREEN_WIDTH / 2, 464, "[UP/DN] MOVE   [L/R] CHANGE   [A] CONFIRM   [B/MENU] CLOSE", 1, th.textDim);
+            return;
+        }
+
+        switch (ui.focus) {
+            case FocusZone::REVERB_KNOBS:
+                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L1/R1] TURN REVERB   [L2/R2] CH 1..4   [DN] SEQUENCER   [MENU] OPTIONS", 1, th.textDim);
+                break;
+            case FocusZone::SEQUENCER:
+                drawTextCentered(SCREEN_WIDTH / 2, 464, "[A] STEP   [B] ACCENT   [B+L1/R1] P-LOCK   [L1/R1] PROB   [L2/R2] CH   [MENU] OPTIONS", 1, th.textDim);
+                break;
+            case FocusZone::PAGE_TABS:
+                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L/R or A] SWITCH PAGE   [L2/R2] CH 1..4   [DN] KNOBS   [MENU] OPTIONS", 1, th.textDim);
+                break;
+            case FocusZone::SYNTH_KNOBS:
+                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L1/R1 or A+L/R] TURN   [B+L1/R1] FINE/FLT   [A] TRIG   [X] MUTE   [MENU] OPTIONS", 1, th.textDim);
+                break;
         }
     }
 
     // ------------------------------------------------------------------------
-    // 6. МОДАЛЬНОЕ МЕНЮ ПО КНОПКЕ MENU (ТЕМА И ПРЕСЕТЫ P01..P100)
+    // 6. ОСНОВНОЕ ВСПЛЫВАЮЩЕЕ МЕНЮ (10 ПУНКТОВ)
     // ------------------------------------------------------------------------
     void renderMenuModal(const DrumPreset& preset, const UiState& ui, const ThemePalette& th) {
-        constexpr int mw = 340;
-        constexpr int mh = 180;
+        (void)preset;
+        constexpr int mw = 420;
+        constexpr int mh = 286;
         constexpr int mx = (SCREEN_WIDTH - mw) / 2;
-        constexpr int my = (SCREEN_HEIGHT - mh) / 2;
+        constexpr int my = (SCREEN_HEIGHT - mh) / 2 - 8;
 
         fillRect(mx, my, mw, mh, th.panel);
-        drawRect(mx, my, mw, mh, th.chAccent[ui.activeChannel]);
+        drawRect(mx, my, mw, mh, th.accentOrange);
         drawRect(mx + 2, my + 2, mw - 4, mh - 4, th.grid);
 
-        drawTextCentered(SCREEN_WIDTH / 2, my + 12, "NOISEBRICK DRUM - SYSTEM MENU", 1, th.textMain);
-        fillRect(mx + 12, my + 26, mw - 24, 1, th.grid);
+        drawTextCentered(SCREEN_WIDTH / 2, my + 11, "NOISEBRICK DRUM - SYSTEM MENU", 1, th.accentOrange);
+        fillRect(mx + 12, my + 24, mw - 24, 1, th.grid);
 
-        char line0[48], line1[48];
-        std::snprintf(line0, sizeof(line0), "THEME       : %s", th.name);
-        std::snprintf(line1, sizeof(line1), "PRESET SLOT : P%02d %s", ui.presetIndex + 1, preset.isSaved ? "[SAVED]" : "[EMPTY]");
+        char lineTheme[56];
+        std::snprintf(lineTheme, sizeof(lineTheme), "THEME             : < %s >", th.name);
 
-        const char* items[5] = {
-            line0,
-            line1,
-            "SAVE PRESET TO DISK",
-            "LOAD PRESET FROM DISK",
-            "INIT DEFAULT PATTERN"
-        };
-
-        for (int i = 0; i < 5; ++i) {
-            int iy = my + 38 + i * 22;
-            bool sel = (ui.menuCursor == i);
-            if (sel) {
-                fillRect(mx + 16, iy - 3, mw - 32, 16, th.chAccent[ui.activeChannel]);
-            }
-            drawText(mx + 24, iy, items[i], 1, sel ? th.bg : th.textMain);
+        char lineSlot[64];
+        bool hasFile = ui.slotHasFile[ui.menuSlotCursor];
+        if (hasFile) {
+            std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d* [USER SAVED] >", ui.menuSlotCursor + 1);
+        } else if (ui.menuSlotCursor < NUM_FACTORY_PRESETS) {
+            std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d  [%s] >", ui.menuSlotCursor + 1, FACTORY_PRESET_NAMES[ui.menuSlotCursor]);
+        } else {
+            std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d  [EMPTY] >", ui.menuSlotCursor + 1);
         }
 
-        drawTextCentered(SCREEN_WIDTH / 2, my + mh - 18, "[UP/DN]SELECT  [L/R/A]APPLY  [MENU/B]CLOSE", 1, th.textDim);
+        char lineWav[56];
+        if (ui.isRecording) {
+            std::snprintf(lineWav, sizeof(lineWav), "WAV RECORDING     : [ STOP REC (%s) ]", ui.currentWavName);
+        } else {
+            std::snprintf(lineWav, sizeof(lineWav), "WAV RECORDING     : [ START REC 44.1kHz ]");
+        }
+
+        const char* items[UiState::MENU_ITEM_COUNT] = {
+            lineTheme,
+            lineSlot,
+            "LOAD PRESET FROM SLOT",
+            hasFile ? "SAVE PRESET (OVERWRITE P-SLOT*)" : "SAVE PRESET TO SLOT",
+            lineWav,
+            "RND: CHANNEL SOUND ONLY",
+            "RND: CHANNEL FULL (SOUND + RHYTHM)",
+            "RND: GLOBAL CHAOS BLAST (ALL 4CH)",
+            "RESET TO DEFAULT PRESET",
+            "EXIT TO KNULLI"
+        };
+
+        for (int i = 0; i < UiState::MENU_ITEM_COUNT; ++i) {
+            int iy = my + 32 + i * 24;
+            bool sel = (ui.menuCursor == i);
+
+            // Разделители логических секций меню
+            if (i == 4 || i == 5 || i == 8) {
+                fillRect(mx + 16, iy - 3, mw - 32, 1, th.grid);
+            }
+
+            if (sel) {
+                fillRect(mx + 14, iy - 1, mw - 28, 19, th.panelDark);
+                drawRect(mx + 14, iy - 1, mw - 28, 19, th.accentOrange);
+            }
+
+            uint32_t col = sel ? th.accentOrange : th.textMain;
+            if (!sel && i == 4 && ui.isRecording) {
+                col = th.recActive;
+            }
+            drawText(mx + 22, iy + 5, items[i], 1, col);
+        }
     }
 };
 

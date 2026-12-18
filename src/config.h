@@ -17,11 +17,17 @@ constexpr int FRAME_DELAY_MS     = 1000 / TARGET_FPS;
 
 constexpr int SAMPLE_RATE        = 44100;
 constexpr int AUDIO_CHANNELS     = 2;
+
+#ifdef TARGET_RG35XX_OG
+constexpr int AUDIO_BUFFER_SIZE  = 1024;
+#else
 constexpr int AUDIO_BUFFER_SIZE  = 512;
+#endif
 
 constexpr int NUM_CHANNELS       = 4;
 constexpr int MAX_STEPS          = 16;
 constexpr int MAX_PRESETS        = 100;
+constexpr int NUM_FACTORY_PRESETS = 5;
 constexpr int SCOPE_SAMPLES      = 64;
 
 // Максимальная длина буфера Tape Reverse на один канал (350 мс при 44.1 kHz)
@@ -42,8 +48,25 @@ constexpr const char* PRESETS_DIR    = "./presets_drum";
 constexpr const char* RECORDS_DIR    = "./records";
 
 // ============================================================================
-// МАППИНГ КНОПОК SDL 1.2 ДЛЯ ANBERNIC RG35XX PLUS
+// МАППИНГ КНОПОК SDL 1.2
 // ============================================================================
+#ifdef TARGET_RG35XX_OG
+enum JoyButton : uint8_t {
+    JOY_A        = 0,
+    JOY_B        = 1,
+    JOY_X        = 2,
+    JOY_Y        = 3,
+    JOY_L1       = 4,
+    JOY_R1       = 5,
+    JOY_L2       = 6,
+    JOY_R2       = 7,
+    JOY_SELECT   = 8,
+    JOY_START    = 9,
+    JOY_MENU     = 10,
+    JOY_VOL_UP   = 11,
+    JOY_VOL_DOWN = 12
+};
+#else
 enum JoyButton : uint8_t {
     JOY_VOL_DOWN = 1,
     JOY_VOL_UP   = 2,
@@ -59,6 +82,7 @@ enum JoyButton : uint8_t {
     JOY_L2       = 13,
     JOY_R2       = 14
 };
+#endif
 
 // ============================================================================
 // ПЕРЕЧИСЛЕНИЯ ПАРАМЕТРОВ СИНТЕЗА, ЭФФЕКТОВ И СЕКВЕНСОРА
@@ -118,9 +142,12 @@ enum class RatchetMode : int {
     COUNT
 };
 
-enum class FocusArea : int {
-    SEQUENCER = 0,
-    KNOBS     = 1
+// 4 яруса сквозной 2D-навигации крестовиной
+enum class FocusZone : int {
+    REVERB_KNOBS = 0, // Ярус 1: 4 крутилки мастер-реверберации
+    SEQUENCER    = 1, // Ярус 2: 16 шагов секвенсора
+    PAGE_TABS    = 2, // Ярус 3: 2 визуальные кнопки-вкладки страниц крутилок
+    SYNTH_KNOBS  = 3  // Ярус 4: 8 крутилок настроек инструмента (2 ряда x 4)
 };
 
 // Имена параметров для отображения в UI
@@ -156,63 +183,63 @@ constexpr const char* CHANNEL_LABELS[NUM_CHANNELS] = {
     "1:KICK", "2:SNAR", "3:METL", "4:NOIS"
 };
 
+constexpr const char* FACTORY_PRESET_NAMES[NUM_FACTORY_PRESETS] = {
+    "ELECTRO", "DNB", "HIPHOP", "JAZZ", "TRIPHOP"
+};
+
 // ============================================================================
-// ПАЛИТРЫ ИНТЕРФЕЙСА (NoiseBrick 2.0 Style: ARGB 0xAARRGGBB)
+// ПАЛИТРЫ ИНТЕРФЕЙСА (СТРОГИЙ ИНДУСТРИАЛЬНЫЙ СТИЛЬ: СЕРЫЕ РАМКИ + ОРАНЖ + МЯТА)
 // ============================================================================
 struct ThemePalette {
     const char* name;
-    uint32_t bg;            // Основной фон экрана
+    uint32_t bg;            // Основной глубокий темный фон
     uint32_t panel;         // Фон панелей и блоков
-    uint32_t panelDark;     // Углубленные элементы / треки крутилок
-    uint32_t grid;          // Линии сетки и рамки
-    uint32_t textMain;      // Основной яркий текст
-    uint32_t textDim;       // Второстепенный приглушенный текст
-    uint32_t chAccent[NUM_CHANNELS]; // Акцентные цвета каналов 1..4
-    uint32_t revAccent;     // Акцент секции мастер-реверберации
+    uint32_t panelDark;     // Углубленные ячейки / треки крутилок / активные темные кнопки
+    uint32_t grid;          // Нейтральные серые линии разметки и неактивных рамок
+    uint32_t borderLight;   // Светло-серый контур для контрастных элементов
+    uint32_t textMain;      // Основной светлый текст
+    uint32_t textDim;       // Приглушенный серый текст
+    uint32_t accentOrange;  // Главный фирменный оранжевый акцент (заголовки, активные рамки и текст)
+    uint32_t accentAmber;   // Вторичный теплый янтарный
+    uint32_t mintBg;        // Темно-мятный фон всплывающей статусной плашки
+    uint32_t mintAccent;    // Фирменный мятный цвет (#7EA88E) для оповещений
     uint32_t recActive;     // Индикатор записи WAV
-    uint32_t pLockFlag;     // Маркер P-Lock и реверса шага
 };
 
 constexpr int NUM_THEMES = 2;
 
 constexpr ThemePalette THEMES[NUM_THEMES] = {
-    // 0: ORION N5 (Фирменная индустриально-янтарная палитра NoiseBrick 2.0)
+    // 0: ORION N5 (Темный графит + серые рамки + оранжевый акцент + мятные уведомления)
     {
         "ORION N5",
-        0xFF151618, // bg
-        0xFF1E2024, // panel
-        0xFF111214, // panelDark
-        0xFF363940, // grid
-        0xFFE6E8EC, // textMain
+        0xFF141517, // bg
+        0xFF1B1D21, // panel
+        0xFF101113, // panelDark
+        0xFF3A3E46, // grid (серые линии разметки и рамок)
+        0xFF525762, // borderLight
+        0xFFE4E6EB, // textMain
         0xFF7D828C, // textDim
-        {
-            0xFFF26430, // CH1: Яркий терракотово-оранжевый
-            0xFFE0823D, // CH2: Теплый янтарный
-            0xFF7EA88E, // CH3: Индустриальный шалфей / окисленная медь
-            0xFFBA5832  // CH4: Глубокий ржаво-красный
-        },
-        0xFF6A9FB5, // revAccent (Холодный стальной синий)
-        0xFFE53935, // recActive
-        0xFFFFD54F  // pLockFlag
+        0xFFF26430, // accentOrange (оранжевый для заголовков, активных рамок и текста)
+        0xFFE0823D, // accentAmber
+        0xFF16221D, // mintBg (темно-мятная подложка оповещений)
+        0xFF7EA88E, // mintAccent (фирменный мятный текст и рамка уведомлений)
+        0xFFE53935  // recActive
     },
-    // 1: MONO CHARCOAL (Контрастный тактический монохром)
+    // 1: MONO CHARCOAL (Контрастный тактический монохром с оранжево-мятными маркерами)
     {
         "MONO CHARCOAL",
-        0xFF101112, // bg
-        0xFF1A1B1D, // panel
-        0xFF0B0C0D, // panelDark
-        0xFF323438, // grid
-        0xFFF2F2F2, // textMain
-        0xFF75787E, // textDim
-        {
-            0xFFFFFFFF, // CH1: Чистый белый
-            0xFFCCCCCC, // CH2: Светло-серый
-            0xFFA6A6A6, // CH3: Средний серый
-            0xFF858585  // CH4: Графитовый серый
-        },
-        0xFFB8B8B8, // revAccent
-        0xFFFF4444, // recActive
-        0xFFE0E0E0  // pLockFlag
+        0xFF0F1012, // bg
+        0xFF18191C, // panel
+        0xFF0A0B0C, // panelDark
+        0xFF34373D, // grid
+        0xFF4D5159, // borderLight
+        0xFFF0F0F0, // textMain
+        0xFF767A82, // textDim
+        0xFFFF7A45, // accentOrange
+        0xFFB8B8B8, // accentAmber
+        0xFF14211C, // mintBg
+        0xFF88B89A, // mintAccent
+        0xFFFF4444  // recActive
     }
 };
 
@@ -228,84 +255,77 @@ struct ScaleDef {
 constexpr int NUM_SCALES = 6;
 
 constexpr ScaleDef SCALES[NUM_SCALES] = {
-    { "FREE",    12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } }, // Непрерывный питч
-    { "CHROM",   12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } }, // Хроматическая сетка
-    { "PHRYG",    7, { 0, 1, 3, 5, 7, 8, 10, 0, 0, 0, 0, 0 } },  // Фригийская (dark industrial)
-    { "LOCRIAN",  7, { 0, 1, 3, 5, 6, 8, 10, 0, 0, 0, 0, 0 } },  // Локрийская (диссонансная)
-    { "MIN.PENT", 5, { 0, 3, 5, 7, 10, 0, 0, 0, 0, 0, 0, 0 } },  // Минорная пентатоника
-    { "FIFTHS",   4, { 0, 7, 12, 19, 0, 0, 0, 0, 0, 0, 0, 0 } }  // Квинты и октавы (для бочки/томов)
+    { "FREE",    12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } },
+    { "CHROM",   12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } },
+    { "PHRYG",    7, { 0, 1, 3, 5, 7, 8, 10, 0, 0, 0, 0, 0 } },
+    { "LOCRIAN",  7, { 0, 1, 3, 5, 6, 8, 10, 0, 0, 0, 0, 0 } },
+    { "MIN.PENT", 5, { 0, 3, 5, 7, 10, 0, 0, 0, 0, 0, 0, 0 } },
+    { "FIFTHS",   4, { 0, 7, 12, 19, 0, 0, 0, 0, 0, 0, 0, 0 } }
 };
 
 // ============================================================================
 // СТРУКТУРЫ ДАННЫХ СЕКВЕНСОРА, КАНАЛОВ И ПРЕСЕТОВ
 // ============================================================================
-
-// Индивидуальные блокировки параметров на конкретный шаг (P-Locks)
 struct StepPLock {
     bool hasPitch    = false;
-    float pitchOffset = 0.0f; // Смещение в полутонах (-24.0 .. +24.0)
+    float pitchOffset = 0.0f;
 
     bool hasCutoff   = false;
-    float cutoff     = 0.5f;  // Нормализованный срез (0.0 .. 1.0)
+    float cutoff     = 0.5f;
 
     bool hasReverse  = false;
-    bool tapeReverse = false; // Принудительный буферный реверс на этом шаге
+    bool tapeReverse = false;
 };
 
-// Данные одного шага секвенсора
 struct StepData {
     bool active         = false;
     bool accent         = false;
-    bool tapeReverse    = false; // Глобальный флаг реверса удара на шаге
+    bool tapeReverse    = false;
     StepProb prob       = StepProb::PROB_100;
     RatchetMode ratchet = RatchetMode::R_X1;
     StepPLock plock;
 };
 
-// Полный набор параметров одного из 4 каналов
 struct ChannelParams {
     // --- Page 0: SYNTH & DESTROY ---
     SynthSource source   = SynthSource::FM_SUB;
-    float pitch          = 48.0f;  // Базовая нота MIDI (12.0 .. 96.0)
-    float shape          = 0.35f;  // Огибающая (-1.0 реверс .. +1.0 резкий удар)
-    float decay          = 0.30f;  // Длительность затухания (0.01 .. 1.0)
+    float pitch          = 48.0f;
+    float shape          = 0.35f;
+    float decay          = 0.30f;
     DistMode distMode    = DistMode::SOFT;
-    float drive          = 0.15f;  // Усиление дисторшна (0.0 .. 1.0)
-    float cutoff         = 0.85f;  // Частота среза SVF (0.0 .. 1.0)
-    float resonance      = 0.15f;  // Резонанс SVF (0.0 .. 0.95)
+    float drive          = 0.15f;
+    float cutoff         = 0.85f;
+    float resonance      = 0.15f;
     FilterMode fltMode   = FilterMode::LP;
 
-    // --- Page 1: RHYTHM, CHAOS & SPACE ---
-    int length           = 16;     // Полиметрическая длина дорожки (1 .. 16)
+    // --- Page 1: RHYTHM & SPACE ---
+    int length           = 16;
     RhythmAlgo algo      = RhythmAlgo::MAN;
-    int euclidHits       = 4;      // Количество ударов для алгоритма EUCLID
-    int euclidOffset     = 0;      // Сдвиг паттерна для алгоритма EUCLID
-    int cellRule         = 30;     // Правило клеточного автомата (30, 90, 110)
-    RatchetMode ratchet  = RatchetMode::R_X1; // Базовая дробь канала
-    float revStepProb    = 0.0f;   // Вероятность авто-реверса ударов (0.0 .. 1.0)
-    float perlinAmt      = 0.0f;   // Глубина модуляции шумом Перлина (0.0 .. 1.0)
-    float revSend        = 0.15f;  // Посыл на общую реверберацию (0.0 .. 1.0)
-    float pan            = 0.0f;   // Панорама (-1.0 Left .. +1.0 Right)
-    float volume         = 0.80f;  // Громкость канала (0.0 .. 1.0)
+    int euclidHits       = 4;
+    int euclidOffset     = 0;
+    int cellRule         = 30;
+    RatchetMode ratchet  = RatchetMode::R_X1;
+    float revStepProb    = 0.0f;
+    float perlinAmt      = 0.0f;
+    float revSend        = 0.15f;
+    float pan            = 0.0f;
+    float volume         = 0.80f;
 
-    // Служебные состояния канала
     bool muted           = false;
-    int scaleIndex       = 0;      // Индекс шкалы из SCALES
+    int scaleIndex       = 0;
     std::array<StepData, MAX_STEPS> steps{};
 };
 
-// Параметры общей стерео-реверберации с пост-фильтром
 struct MasterReverbParams {
-    float mix            = 0.25f;  // Dry/Wet реверберации (0.0 .. 1.0)
-    float size           = 0.65f;  // Размер комнаты / длина хвоста (0.05 .. 0.98)
-    float cutoff         = 0.60f;  // Срез пост-фильтра SVF на хвосте (0.0 .. 1.0)
-    float resonance      = 0.20f;  // Резонанс пост-фильтра хвоста (0.0 .. 0.90)
-    FilterMode fltMode   = FilterMode::HP; // Режим пост-фильтра (LP / BP / HP)
+    float mix            = 0.25f;
+    float size           = 0.65f;
+    float cutoff         = 0.60f;
+    float resonance      = 0.20f;
+    FilterMode fltMode   = FilterMode::HP;
 };
 
-// Полный снимок состояния для сохранения в пресет P01..P100 или Live Hold
 struct DrumPreset {
-    bool isSaved         = false;  // Отображает звездочку * рядом с номером пресета
+    bool isSaved         = false;
     float bpm            = DEFAULT_BPM;
     float swing          = 0.0f;
     MasterReverbParams reverb;
