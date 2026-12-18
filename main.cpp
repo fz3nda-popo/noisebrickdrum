@@ -667,13 +667,18 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
         return;
     }
 
-    // 2. Select + D-Pad: редактирование BPM (±1 по Up/Down, ±10 по Left/Right)
+    // 2. Select + D-Pad: Up/Down = BPM (±1), Left/Right = SWING (±1%)
     if (app.btnSelect) {
+        char msg[48];
         if (dy != 0) {
             app.preset.bpm = clampf(app.preset.bpm - static_cast<float>(dy) * 1.0f, MIN_BPM, MAX_BPM);
+            std::snprintf(msg, sizeof(msg), "BPM: %d", static_cast<int>(std::round(app.preset.bpm)));
+            app.ui.showToast(msg, 75, false);
         }
         if (dx != 0) {
-            app.preset.bpm = clampf(app.preset.bpm + static_cast<float>(dx) * 10.0f, MIN_BPM, MAX_BPM);
+            app.preset.swing = clampf(app.preset.swing + static_cast<float>(dx) * 0.01f, MIN_SWING, MAX_SWING);
+            std::snprintf(msg, sizeof(msg), "SWING: %d%%", static_cast<int>(std::round(app.preset.swing * 100.0f)));
+            app.ui.showToast(msg, 75, false);
         }
         return;
     }
@@ -1135,28 +1140,62 @@ void updateContinuousKnobTurn(AppContext& app) {
     SDL_UnlockAudio();
 }
 
-// Комфортное плавное перемещение по шагам секвенсора при удержании крестовины (Left / Right)
+// Комфортное перемещение при удержании крестовины:
+// - с зажатым Select: Up/Down плавно меняет BPM, Left/Right плавно меняет SWING (с ускорением)
+// - без Select: плавный перебор шагов в секвенсоре
 void updateContinuousDpadNav(AppContext& app) {
-    if (app.ui.menuOpen || app.btnSelect || app.btnA || app.btnB) {
+    if (app.ui.menuOpen || app.btnA || app.btnB) {
         app.navHoldFrames = 0;
         return;
     }
 
-    int dx = 0;
-    if (app.hatLeft) dx = -1;
-    else if (app.hatRight) dx = 1;
+    int dx = app.hatLeft ? -1 : (app.hatRight ? 1 : 0);
+    int dy = app.hatUp   ? -1 : (app.hatDown  ? 1 : 0);
 
+    // --- Режим Select + D-Pad (BPM и SWING с двухступенчатым ускорением) ---
+    if (app.btnSelect) {
+        if (dx == 0 && dy == 0) {
+            app.navHoldFrames = 0;
+            return;
+        }
+
+        ++app.navHoldFrames;
+        // Пауза 15 кадров (~250 мс) после первого клика, затем шаг каждые 3 кадра (~20 раз/сек)
+        if (app.navHoldFrames < 15 || ((app.navHoldFrames - 15) % 3) != 0) {
+            return;
+        }
+
+        // После ~0.8 сек удержания (50 кадров) включаем быструю перемотку
+        bool turbo = (app.navHoldFrames >= 50);
+        char msg[48];
+
+        if (dy != 0) {
+            float stepBpm = turbo ? 5.0f : 1.0f;
+            app.preset.bpm = clampf(app.preset.bpm - static_cast<float>(dy) * stepBpm, MIN_BPM, MAX_BPM);
+            std::snprintf(msg, sizeof(msg), "BPM: %d", static_cast<int>(std::round(app.preset.bpm)));
+            app.ui.showToast(msg, 75, false);
+        }
+        if (dx != 0) {
+            float stepSwg = turbo ? 0.03f : 0.01f;
+            app.preset.swing = clampf(app.preset.swing + static_cast<float>(dx) * stepSwg, MIN_SWING, MAX_SWING);
+            std::snprintf(msg, sizeof(msg), "SWING: %d%%", static_cast<int>(std::round(app.preset.swing * 100.0f)));
+            app.ui.showToast(msg, 75, false);
+        }
+        return;
+    }
+
+    // --- Обычный режим: плавное перемещение по шагам секвенсора ---
     if (dx == 0 || app.ui.focus != FocusZone::SEQUENCER) {
         app.navHoldFrames = 0;
         return;
     }
 
     ++app.navHoldFrames;
-    // Пауза 13 кадров (~215 мс) после первого нажатия, затем комфортный шаг каждые 5 кадров (~12 шагов/сек)
     if (app.navHoldFrames >= 13 && ((app.navHoldFrames - 13) % 5) == 0) {
         nb::handleDirectionInput(app, dx, 0);
     }
 }
+
 
 } // namespace nb
 // ============================================================================
