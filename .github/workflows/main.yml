@@ -1,0 +1,46 @@
+name: Build NoiseBrick Drum (RG35XX Plus)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-aarch64:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enable arm64 architecture and install cross-toolchain
+        run: |
+          sudo dpkg --add-architecture arm64
+          sudo sed -i 's/^deb http/deb [arch=amd64] http/' /etc/apt/sources.list
+          echo "deb [arch=arm64] http://ubuntu.com jammy main restricted universe multiverse" | sudo tee /etc/apt/sources.list.d/arm64.list
+          echo "deb [arch=arm64] http://ubuntu.com jammy-updates main restricted universe multiverse" | sudo tee -a /etc/apt/sources.list.d/arm64.list
+          sudo apt-get update
+          sudo apt-get install -y g++-aarch64-linux-gnu libsdl1.2-dev:arm64 zip
+
+      - name: Compile NoiseBrick Drum for Allwinner H700
+        run: |
+          make package
+
+      - name: Create release archive
+        run: |
+          cd dist
+          zip -r ../NoiseBrick_Drum_RG35XXPlus.zip .
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoiseBrick_Drum_RG35XXPlus
+          path: NoiseBrick_Drum_RG35XXPlus.zip
+
+      - name: Publish Release on Tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: NoiseBrick_Drum_RG35XXPlus.zip
