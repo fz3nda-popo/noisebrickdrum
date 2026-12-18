@@ -1,87 +1,93 @@
 # NoiseBrick Drum (4CH)
 
-**4-канальная экспериментальная индустриальная нойз-драм-машина и полиметрический грувбокс** для портативной консоли **Anbernic RG35XX Plus** (Allwinner H700, ОС Knulli, SDL 1.2, 640×480).
+**A 4-channel experimental industrial noise drum machine and polymetric groovebox** built for the **Anbernic RG35XX Plus** handheld console (Allwinner H700, Knulli OS, SDL 1.2, 640×480).
 
-Прямое развитие проекта [`fz3nda-popo/noisebrick_2.0`](https://github.com), переосмысленное в сторону агрессивного цифрового синтеза, реверсивных огибающих, алгоритмической ритмизации и мгновенного хаос-перформанса без динамических аллокаций в аудиопотоке.
-
----
-
-## Архитектура и звуковой движок (DSP)
-
-* **Аудиопоток:** `44100 Hz`, `16-bit Stereo`, буфер `512` сэмплов, zero-allocation real-time рендеринг.
-* **4 независимых канала:** `[1:KICK]`, `[2:SNAR]`, `[3:METL]`, `[4:NOIS]`.
-* **8 источников синтеза на каждый канал (`SRC`):**
-  1. `FM-SUB` — кросс-модулированный синус с фазовым фидбэком.
-  2. `X-MOD` — два осциллятора в перекрестной FM/AM модуляции с нелинейным сдвигом фазы.
-  3. `MTL-6` — банк из 6 некратных металлических осцилляторов с дрейфом частот.
-  4. `CHAOS` — логистический хаос-аттрактор (x = r ⋅ x ⋅ (1 - x)) для треска, визга и плазмы.
-  5. `NOI-W` — белый шум с регулируемой плотностью импульсов (Geiger crackle).
-  6. `NOI-P` — розовый шум (3-полюсный фильтр) с резонансным пинг-всплеском.
-  7. `COMB` — импульс шума через короткую линию задержки с фидбэком (Карплус-Стронг).
-  8. `GRAN` — микро-гранулярный самоперезаписываемый буфер.
-* **Двунаправленная огибающая `SHAPE` (`-100% .. +100%`):**
-  * `SHAPE > 0`: резкий щелчок и экспоненциальный спад амплитуды, питча и фильтра.
-  * `SHAPE < 0`: реверсивная огибающая — звук плавно всасывается вверх и жестко обрывается на пике.
-  * **Буферный Tape Reverse на шаг:** синтезированный удар предварительно рендерится в микро-буфер (до `350 мс`) и воспроизводится задом наперед.
-* **6 режимов дисторшна (`DIST`):** `SOFT` (`tanh`), `HARD` (асимметричный клип), `FOLD` (многокаскадный wavefolder), `BITS` (Bitcrusher), `SRAT` (Sample Rate Reducer), `RING` (кольцевой модулятор).
-* **Фильтрация и пространство:**
-  * Индивидуальный **SVF-фильтр (`LP` / `BP` / `HP`)** со сглаживанием коэффициентов на каждом канале.
-  * Общая стерео-реверберация (**4 Comb + 2 Allpass** с LFO-модуляцией) + **пост-фильтр SVF (`LP`/`BP`/`HP`)** на мокрый сигнал хвоста и мягкий мастер-сатуратор.
+Evolving from [`fz3nda-popo/noisebrick_2.0`](https://github.com), this project combines zero-allocation real-time digital synthesis, bidirectional reverse envelopes, algorithmic rhythm generation, and seamless D-Pad 2D navigation across the entire interface.
 
 ---
 
-## Секвенсор и рандомайзеры
+## Sound Engine (DSP) Features
 
-* **Полиметрия (`LEN 1..16`):** независимая длина дорожки для каждого канала.
-* **5 алгоритмов генерации ритма (`ALGO`):**
-  * `MAN` — ручной ввод шагов.
-  * `EUCLID` — евклидово распределение ударов по длине дорожки + сдвиг.
-  * `CELL-30` — 1D-клеточный автомат (`Rule 30 / 90 / 110`), эволюционирующий каждый такт.
-  * `PERLIN` — генерация шагов, акцентов, дробей и модуляции питча/фильтра по 1D шуму Перлина.
-  * `CHAOS` — стохастический генератор вероятностей (`100% / 75% / 50% / MUTE`), реверсов и дробей на лету.
-* **Глитч-дроби (`RATCHET`):** `x1`, `x2`, `x3`, `x4`, `x8` суб-ударов внутри одного 16-го шага.
-* **Parameter Locks (`P-Locks`):** индивидуальный сдвиг питча и буферный реверс на выбранный шаг.
-* **3 уровня рандомизации + Live Hold:** точечный рандом звука, полная пересборка канала, глобальный хаос-взрыв и временный режим глитч-хаоса при зажатии `L1 + R1`.
+* **Audio Pipeline:** `44100 Hz`, `16-bit Stereo`, `512`-sample buffer, zero-allocation real-time synthesis.
+* **4 Independent Channels:** `[1:KICK]`, `[2:SNAR]`, `[3:METL]`, `[4:NOIS]`.
+* **8 Synthesis Engines (`SRC`):**
+  1. `FM-SUB` — Cross-modulated sine oscillator with phase feedback.
+  2. `X-MOD` — Dual oscillators in cross-FM/AM modulation with nonlinear phase shift.
+  3. `MTL-6` — Bank of 6 inharmonic metallic oscillators with frequency drift.
+  4. `CHAOS` — Logistic chaos attractor (x = r ⋅ x ⋅ (1 - x)) for crackles, screeches, and plasma textures.
+  5. `NOI-W` — White noise with adjustable impulse density (Geiger crackle).
+  6. `NOI-P` — Pink noise (3-pole filter) with a resonant ping transient.
+  7. `COMB` — Noise impulse routed through a feedback delay line (Karplus-Strong).
+  8. `GRAN` — Micro-granular self-overwriting buffer.
+* **Bidirectional `SHAPE` Envelope (`-100% .. +100%`):**
+  * `SHAPE > 0`: Punchy transient click followed by an exponential decay of amplitude, pitch, and filter cutoff.
+  * `SHAPE < 0`: Reverse envelope — the sound swells upward and cuts off abruptly at the peak.
+  * **Per-Step Buffered Tape Reverse:** Pre-renders the synthesized hit into a micro-buffer (up to `350 ms`) and plays it backward.
+* **6 Distortion Modes (`DIST`):** `SOFT` (`tanh` saturation), `HARD` (asymmetric clipping), `FOLD` (multi-stage wavefolder), `BITS` (Bitcrusher), `SRAT` (Sample Rate Reducer), `RING` (ring modulator).
+* **Filtering & Space:**
+  * Per-channel **12dB/oct State-Variable Filter (`LP` / `BP` / `HP`)** with parameter smoothing.
+  * Global stereo reverb (**4 Comb + 2 Allpass filters** with LFO modulation) + **post-reverb SVF (`LP`/`BP`/`HP`)** on the wet tail and a soft master limiter.
 
 ---
 
-## Управление (Anbernic RG35XX Plus)
+## Sequencer & Built-in Genre Presets
 
-### Основная навигация и редактирование
-| Кнопка / Комбинация | Действие |
+* **5 Built-in Factory Grooves (Out of the Box):**
+  * **`P01 [ELECTRO]`** (`128 BPM`) — Industrial electro groove with a 13-step polymetric metallic percussion line.
+  * **`P02 [DNB]`** (`172 BPM`) — Fast breakbeat with `x2` ratchets and reverse hits before fills.
+  * **`P03 [HIPHOP]`** (`92 BPM`, `SWG 38%`) — Heavy boom-bap groove with deep sub bass and 12-bit crushed snare.
+  * **`P04 [JAZZ]`** (`116 BPM`, `SWG 45%`) — Experimental polymetric jazz groove with Karplus-Strong bass and Euclidean percussion.
+  * **`P05 [TRIPHOP]`** (`84 BPM`) — Heavy downtempo beat with reverse snares and deep filtered reverb.
+* **100 User Preset Slots (`P01..P100`):** Saved to `./presets_drum/preset_XXX.bin`. Occupied slots are marked with an asterisk **`*`** and feature a two-step overwrite confirmation toast.
+* **Polymetry (`LEN 1..16`):** Independent track lengths per channel.
+* **5 Rhythm Algorithms (`ALGO`):** `MAN` (manual step entry), `EUCLID` (Euclidean rhythm distribution), `CELL-30` (1D cellular automaton), `PERLIN` (1D Perlin noise generator), `CHAOS` (live stochastic probability & ratchet generator).
+* **Glitch Ratchets (`RATCHET`):** `x1`, `x2`, `x3`, `x4`, `x8` sub-hits per 16th-note step.
+* **Parameter Locks (`P-Locks`):** Per-step pitch offset and buffered Tape Reverse.
+
+---
+
+## Controls (Anbernic RG35XX Plus)
+
+The interface features **seamless 2D D-Pad navigation** across 4 vertical tiers from top to bottom:
+1. **Tier 1:** 4 Master Reverb knobs (`REV MIX`, `REV SIZE`, `REV FLT`, `FLT MODE`)
+2. **Tier 2:** 16-step Sequencer grid (`01..16`)
+3. **Tier 3:** 2 visual Page Tabs (`[1. SYNTH & DESTROY]` / `[2. RHYTHM & SPACE]`)
+4. **Tier 4:** 8 Channel Synth & Rhythm knobs
+
+### Main Navigation & Editing
+| Button / Combo | Action |
 | :--- | :--- |
-| **D-Pad Left / Right** | Выбор шага (`01..16`) или крутилки (`1..8`) |
-| **D-Pad Up / Down** | Переключение фокуса: **Секвенсор** \(\leftrightarrow\) **Крутилки** |
-| **L1 / R1** | Переключение активного канала (`CH 1..4`) |
-| **L2 / R2** | Изменение значения крутилки или вероятности шага (`100% / 75% / 50% / MUTE`) |
-| **A** | Вкл/выкл шага (в секвенсоре) или ручной триггер звука (в крутилках) |
-| **B** | Переключение акцента шага |
-| **B + L2 / R2** | **В секвенсоре:** запись P-Lock (сдвиг питча и Tape Reverse)<br>**В крутилках:** точная подстройка (`Fine`) / выбор режима фильтра (`LP/BP/HP`) |
-| **X** | Mute / Unmute активного канала |
-| **Y** | Переключение страницы крутилок (`Page 1: SYNTH & DESTROY` / `Page 2: RHYTHM, CHAOS & SPACE`) |
-| **Start** | Play / Stop секвенсора |
-| **Menu** | Системное меню: смена темы (`ORION N5` / `MONO CHARCOAL`) и слоты пресетов (`P01..P100`) |
-| **Vol+ / Vol-** | Регулировка яркости экрана (`/sys/class/backlight`) |
+| **D-Pad (↑ ↓ ← →)** | Navigate across all 4 UI tiers, steps, page tabs, and knobs |
+| **L1 / R1** | Smoothly turn the selected knob (auto-repeats when held) or change step probability (`100% / 75% / 50% / MUT`) |
+| **L2 / R2** | Switch active channel (`CH 1..4`) |
+| **A** | In Sequencer: Toggle step on/off<br>On Page Tabs: Switch active page<br>On Knobs: Manually trigger channel sound |
+| **A + Left / Right** | Smoothly turn the selected knob using the D-Pad (alternative to `L1/R1`) |
+| **B** | Toggle step accent (`ACCENT`) |
+| **B + L1 / R1** *(or **B + ← / →**)* | In Sequencer: Write step **P-Lock** (pitch shift & Tape Reverse)<br>On Knobs: Fine adjustment (`Fine`) / cycle filter mode (`LP/BP/HP`) |
+| **X** | `Mute / Unmute` active channel |
+| **Y** | Quick-switch knob page (`Page 1` \(\leftrightarrow\) `Page 2`) |
+| **Start** | `Play / Stop` sequencer |
+| **Menu** | Open / close **System Menu** (Themes, Presets `P01..P100`, WAV Recording, Randomizers, Reset to Default, Exit) |
+| **Vol+ / Vol-** | Adjust screen brightness (`/sys/class/backlight`) |
 
-### Перформанс и комбинации с `Select`
-| Комбинация | Действие |
+### Performance & System Shortcuts
+| Combo | Action |
 | :--- | :--- |
-| **Select + Up / Down** | Изменение темпа **BPM** (`±1`) |
-| **Select + Left / Right** | Изменение темпа **BPM** (`±10`) |
-| **Select + L1 / R1** | Уровень общей реверберации (`REV MIX`) |
-| **Select + L2 / R2** | Срез пост-фильтра реверберации (`REV FLT`) |
-| **Select + A** | **Рандом ТОЛЬКО звука** активного канала (ритм и P-Locks сохраняются) |
-| **Select + Y** | **Полный умный рандом** активного канала (звук + огибающая + дисторшн + ритм) |
-| **Select + B** | **Глобальный хаос-взрыв** (пересборка всех 4 каналов, полиметрии и реверба) |
-| **Зажать L1 + R1** | **Live Chaos Hold:** максимальный хаос и глитч-дроби; при отпускании паттерн возвращается в исходное состояние |
-| **Select + X** | Старт / стоп потоковой записи **WAV (`44.1 kHz 16-bit Stereo`)** в папку `records/` |
+| **Hold L1 + R1** | **Live Chaos Hold:** Temporary maximum chaos and glitch ratchets; releasing restores the original pattern |
+| **Select + Start** | **Exit application** cleanly back to Knulli (safely finalizing any active WAV recording) |
+| **Select + Up / Down** | Adjust **BPM** (`±1`) |
+| **Select + Left / Right** | Adjust **BPM** (`±10`) |
+| **Select + A** | Quick-randomize **channel sound only** (keeps rhythm & P-Locks) |
+| **Select + Y** | Quick-randomize **full channel** (sound + rhythm) |
+| **Select + B** | Quick **Global Chaos Blast** across all 4 channels |
+| **Select + X** | Quick start / stop **WAV Recording (`44.1 kHz 16-bit Stereo`)** |
 
 ---
 
-## Установка на Knulli (RG35XX Plus)
+## Installation on Knulli (Anbernic RG35XX Plus)
 
-1. Скачайте готовый архив `NoiseBrick_Drum_RG35XXPlus.zip` из раздела **Releases** (или соберите из исходников).
-2. Распакуйте содержимое на SD-карту в директорию `/userdata/roms/ports/`:
+1. Download the **`NoiseBrick_Drum-RG35XXPlus-ARM64`** artifact from the **Actions** tab (or **Releases**).
+2. Extract the contents onto your SD card under `/userdata/roms/ports/`:
    ```text
    /userdata/roms/ports/
    ├── NoiseBrick Drum.sh
