@@ -150,7 +150,6 @@ enum class FocusZone : int {
     SYNTH_KNOBS  = 3  // Ярус 4: 8 крутилок настроек инструмента (2 ряда x 4)
 };
 
-// Имена параметров для отображения в UI
 constexpr const char* SOURCE_NAMES[static_cast<int>(SynthSource::COUNT)] = {
     "FM-SUB", "X-MOD", "MTL-6", "CHAOS", "NOI-W", "NOI-P", "COMB", "GRAN"
 };
@@ -188,63 +187,63 @@ constexpr const char* FACTORY_PRESET_NAMES[NUM_FACTORY_PRESETS] = {
 };
 
 // ============================================================================
-// ПАЛИТРЫ ИНТЕРФЕЙСА (СТРОГИЙ ИНДУСТРИАЛЬНЫЙ СТИЛЬ: СЕРЫЕ РАМКИ + ОРАНЖ + МЯТА)
+// ПАЛИТРЫ ИНТЕРФЕЙСА (В СООТВЕТСТВИИ СО СКРИНШОТАМИ NOISEBRICK)
 // ============================================================================
 struct ThemePalette {
     const char* name;
-    uint32_t bg;            // Основной глубокий темный фон
-    uint32_t panel;         // Фон панелей и блоков
-    uint32_t panelDark;     // Углубленные ячейки / треки крутилок / активные темные кнопки
-    uint32_t grid;          // Нейтральные серые линии разметки и неактивных рамок
-    uint32_t borderLight;   // Светло-серый контур для контрастных элементов
-    uint32_t textMain;      // Основной светлый текст
-    uint32_t textDim;       // Приглушенный серый текст
-    uint32_t accentOrange;  // Главный фирменный оранжевый акцент (заголовки, активные рамки и текст)
-    uint32_t accentAmber;   // Вторичный теплый янтарный
-    uint32_t mintBg;        // Темно-мятный фон всплывающей статусной плашки
-    uint32_t mintAccent;    // Фирменный мятный цвет (#7EA88E) для оповещений
-    uint32_t recActive;     // Индикатор записи WAV
+    uint32_t bg;            // Матово-черный основной фон (#0E0F11)
+    uint32_t panel;         // Темно-графитовый фон панелей (#16181C)
+    uint32_t panelDark;     // Углубленные ячейки / темные активные кнопки (#0B0C0E)
+    uint32_t grid;          // Нейтральные серые рамки и разделители (#383C45)
+    uint32_t borderLight;   // Светло-серые контуры (#585E6B)
+    uint32_t textMain;      // Чистый светлый текст (#EAECEF)
+    uint32_t textDim;       // Приглушенный серый текст (#7E8490)
+    uint32_t accentOrange;  // Фирменный оранжевый (#FF6B2B)
+    uint32_t accentAmber;   // Теплый янтарный для неактивных дуг (#D97736)
+    uint32_t mintBg;        // Темно-мятная подложка уведомлений (#12241D)
+    uint32_t mintAccent;    // Фирменный мятно-зеленый (#68C296)
+    uint32_t recActive;     // Индикатор записи WAV (#E53935)
 };
 
 constexpr int NUM_THEMES = 2;
 
 constexpr ThemePalette THEMES[NUM_THEMES] = {
-    // 0: ORION N5 (Темный графит + серые рамки + оранжевый акцент + мятные уведомления)
+    // 0: ORION N5 (Точная палитра со скриншотов: глубокий черный + серые линии + оранжевый + мята)
     {
         "ORION N5",
-        0xFF141517, // bg
-        0xFF1B1D21, // panel
-        0xFF101113, // panelDark
-        0xFF3A3E46, // grid (серые линии разметки и рамок)
-        0xFF525762, // borderLight
-        0xFFE4E6EB, // textMain
-        0xFF7D828C, // textDim
-        0xFFF26430, // accentOrange (оранжевый для заголовков, активных рамок и текста)
-        0xFFE0823D, // accentAmber
-        0xFF16221D, // mintBg (темно-мятная подложка оповещений)
-        0xFF7EA88E, // mintAccent (фирменный мятный текст и рамка уведомлений)
+        0xFF0E0F11, // bg
+        0xFF16181C, // panel
+        0xFF0B0C0E, // panelDark
+        0xFF383C45, // grid
+        0xFF585E6B, // borderLight
+        0xFFEAECEF, // textMain
+        0xFF7E8490, // textDim
+        0xFFFF6B2B, // accentOrange
+        0xFFD97736, // accentAmber
+        0xFF12241D, // mintBg
+        0xFF68C296, // mintAccent
         0xFFE53935  // recActive
     },
-    // 1: MONO CHARCOAL (Контрастный тактический монохром с оранжево-мятными маркерами)
+    // 1: MONO CHARCOAL (Контрастный монохром с оранжевым и мятным индикаторами)
     {
         "MONO CHARCOAL",
-        0xFF0F1012, // bg
-        0xFF18191C, // panel
-        0xFF0A0B0C, // panelDark
-        0xFF34373D, // grid
-        0xFF4D5159, // borderLight
-        0xFFF0F0F0, // textMain
-        0xFF767A82, // textDim
-        0xFFFF7A45, // accentOrange
-        0xFFB8B8B8, // accentAmber
-        0xFF14211C, // mintBg
-        0xFF88B89A, // mintAccent
+        0xFF0A0B0C, // bg
+        0xFF131417, // panel
+        0xFF070809, // panelDark
+        0xFF32353C, // grid
+        0xFF50545E, // borderLight
+        0xFFF2F2F2, // textMain
+        0xFF757982, // textDim
+        0xFFFF7A3D, // accentOrange
+        0xFF9EA3AD, // accentAmber
+        0xFF10201A, // mintBg
+        0xFF74CCA0, // mintAccent
         0xFFFF4444  // recActive
     }
 };
 
 // ============================================================================
-// МУЗЫКАЛЬНЫЕ ШКАЛЫ (ПОЛУТОНЫ ОТ БАЗОВОЙ НОТЫ ДЛЯ КВАНТИЗАЦИИ ПИТЧА)
+// МУЗЫКАЛЬНЫЕ ШКАЛЫ
 // ============================================================================
 struct ScaleDef {
     const char* name;
