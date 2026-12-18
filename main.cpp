@@ -476,6 +476,12 @@ struct AppContext {
     bool hatLeft   = false;
     bool hatRight  = false;
     bool running   = true;
+	bool hatUp     = false;
+    bool hatDown   = false;
+    bool hatLeft   = false;
+    bool hatRight  = false;
+    int navHoldFrames = 0;
+
 
     // Таймер плавного непрерывного вращения крутилок при удержании
     int knobHoldDir    = 0;
@@ -1083,8 +1089,29 @@ void handleButtonUp(AppContext& app, uint8_t btn) {
     }
 }
 
+// Проверка, является ли текущий выбранный элемент текстовым селектором (где автоповтор запрещен)
+bool isCurrentControlDiscreteSelector(const AppContext& app) {
+    if (app.ui.focus == FocusZone::REVERB_KNOBS) {
+        return app.ui.selectedRevKnob == 3; // FLT MODE
+    }
+    if (app.ui.focus == FocusZone::SYNTH_KNOBS) {
+        if (app.ui.activePage == 0) {
+            return (app.ui.selectedKnob == 0 || app.ui.selectedKnob == 4); // SRC, DIST
+        } else {
+            return (app.ui.selectedKnob == 1 || app.ui.selectedKnob == 2); // ALGO, RATCHET
+        }
+    }
+    return false;
+}
+
 void updateContinuousKnobTurn(AppContext& app) {
     if (app.ui.menuOpen || app.btnSelect) return;
+
+    // В окошках-селекторах (SRC, DIST, ALGO, RATCHET, FLT MODE) быстрого пролистывания нет
+    if (isCurrentControlDiscreteSelector(app)) {
+        app.knobHoldFrames = 0;
+        return;
+    }
 
     int dir = app.knobHoldDir;
     if (dir == 0 && app.btnA && (app.hatLeft || app.hatRight)) {
@@ -1110,7 +1137,29 @@ void updateContinuousKnobTurn(AppContext& app) {
     SDL_UnlockAudio();
 }
 
-} // namespace nb
+// Комфортное плавное перемещение по шагам секвенсора при удержании крестовины (Left / Right)
+void updateContinuousDpadNav(AppContext& app) {
+    if (app.ui.menuOpen || app.btnSelect || app.btnA || app.btnB) {
+        app.navHoldFrames = 0;
+        return;
+    }
+
+    int dx = 0;
+    if (app.hatLeft) dx = -1;
+    else if (app.hatRight) dx = 1;
+
+    if (dx == 0 || app.ui.focus != FocusZone::SEQUENCER) {
+        app.navHoldFrames = 0;
+        return;
+    }
+
+    ++app.navHoldFrames;
+    // Пауза 13 кадров (~215 мс) после первого нажатия, затем комфортный шаг каждые 5 кадров (~12 шагов/сек)
+    if (app.navHoldFrames >= 13 && ((app.navHoldFrames - 13) % 5) == 0) {
+        nb::handleDirectionInput(app, dx, 0);
+    }
+}
+
 
 // ============================================================================
 // ТОЧКА ВХОДА (MAIN LOOP 60 FPS ДЛЯ ANBERNIC RG35XX PLUS)
@@ -1186,14 +1235,18 @@ int main(int argc, char* argv[]) {
                     break;
 
                 case SDL_JOYHATMOTION: {
+                    app.hatUp    = (ev.jhat.value & SDL_HAT_UP) != 0;
+                    app.hatDown  = (ev.jhat.value & SDL_HAT_DOWN) != 0;
                     app.hatLeft  = (ev.jhat.value & SDL_HAT_LEFT) != 0;
                     app.hatRight = (ev.jhat.value & SDL_HAT_RIGHT) != 0;
-                    if (ev.jhat.value & SDL_HAT_UP)    nb::handleDirectionInput(app, 0, -1);
-                    if (ev.jhat.value & SDL_HAT_DOWN)  nb::handleDirectionInput(app, 0, 1);
-                    if (ev.jhat.value & SDL_HAT_LEFT)  nb::handleDirectionInput(app, -1, 0);
-                    if (ev.jhat.value & SDL_HAT_RIGHT) nb::handleDirectionInput(app, 1, 0);
+                    app.navHoldFrames = 0;
+                    if (app.hatUp)    nb::handleDirectionInput(app, 0, -1);
+                    if (app.hatDown)  nb::handleDirectionInput(app, 0, 1);
+                    if (app.hatLeft)  nb::handleDirectionInput(app, -1, 0);
+                    if (app.hatRight) nb::handleDirectionInput(app, 1, 0);
                     break;
                 }
+
 
                 case SDL_KEYDOWN:
                     switch (ev.key.keysym.sym) {
@@ -1240,7 +1293,8 @@ int main(int argc, char* argv[]) {
         }
 
         nb::updateContinuousKnobTurn(app);
-
+		nb::updateContinuousDpadNav(app);
+		
         if (frameStart - lastCpuTick >= 500) {
             app.ui.cpuLoad = app.cpuMon.update();
             lastCpuTick = frameStart;
