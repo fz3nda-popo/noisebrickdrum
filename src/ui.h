@@ -26,8 +26,8 @@ struct UiState {
     int themeIndex        = 0;                    // 0 = ORION N5, 1 = MONO CHARCOAL
 
     // Состояние ячеек памяти паттернов M01..M16
-    int selectedSlot      = 0;                    // Курсор на сетке M01..M16
-	int activeSlot        = 0;                    // Выбранный по [A] слот для COPY/PASTE/NEW/CLEAR/REPS
+    int selectedSlot      = 0;                    // Курсор крестовины на сетке M01..M16 (белая рамка)
+    int activeSlot        = 0;                    // Выбранный по [A] слот для COPY/PASTE/NEW/CLEAR/REPS
     int playingSlot       = 0;                    // Ячейка, которая играет сейчас (оранжевый контур)
     int barInSlot         = 1;                    // Текущий проход повтора (1..repeats)
     int clipboardSlot     = -1;                   // -1 = буфер обмена пуст, 0..15 = скопированная ячейка
@@ -160,7 +160,7 @@ public:
         renderTopBar(preset, ui, th);
         renderChannelsAndReverbBar(preset, engine, ui, th);
         renderSequencerZone(preset, seq, ui, th);
-        renderLowerZone(preset, ui, th);
+        renderLowerZone(preset, seq, ui, th);
 
         if (ui.menuOpen) {
             renderMenuModal(preset, ui, th);
@@ -595,7 +595,10 @@ private:
     // ------------------------------------------------------------------------
     // 4. НИЖНЕЕ ОКНО (y: 213..452): ВКЛАДКА 1 (2x8) / ВКЛАДКА 2 (4x4 + 6 КНОПОК)
     // ------------------------------------------------------------------------
-    void renderLowerZone(const DrumPreset& preset, const UiState& ui, const ThemePalette& th) {
+    void renderLowerZone(const DrumPreset& preset,
+                         const DrumSequencer& seq,
+                         const UiState& ui,
+                         const ThemePalette& th) {
         constexpr int zoneX = 6;
         constexpr int zoneY = 213;
         constexpr int zoneW = 628;
@@ -716,6 +719,7 @@ private:
                 bool isPlaying  = (ui.playingSlot == i);
                 bool isSelected = (gridFocused && ui.selectedSlot == i);
 
+                // Темно-графитовый фон у занятой ячейки для четкого контраста с оранжевым текстом
                 fillRect(sx, sy, cellW, cellH, slot.used ? 0xFF22252C : th.panelDark);
 
                 if (isSelected && isPlaying) {
@@ -759,7 +763,6 @@ private:
                     int fillW = std::max(4, static_cast<int>(clampf(ratio, 0.0f, 1.0f) * static_cast<float>(barW)));
                     fillRect(sx + 8, barY, fillW, 4, isPlaying ? th.accentOrange : th.borderLight);
                 }
-
             }
 
             // Нижний ряд из 6 визуальных кнопок: 6*95 + 5*6 = 600 px (x: 20..620)
@@ -774,7 +777,6 @@ private:
             std::snprintf(repsLabel, sizeof(repsLabel), "REPS:x%d", curSlot.repeats);
             const char* loopLabel = preset.loopPlay ? "LOOP:ON" : "LOOP:OFF";
             const char* clrLabel  = (ui.clearConfirmSlot == ui.activeSlot) ? "CONF CLR" : "CLEAR";
-
 
             const char* btnLabels[6] = {
                 "COPY",
@@ -791,7 +793,7 @@ private:
                 int bx = startX + b * (btnW + btnGap);
                 int by = 422;
                 bool bSel = (actionsFocused && ui.selectedAction == b);
-				bool isWarn = (b == 3 && ui.clearConfirmSlot == ui.activeSlot);
+                bool isWarn = (b == 3 && ui.clearConfirmSlot == ui.activeSlot);
                 bool isLoopOn = (b == 5 && preset.loopPlay);
 
                 fillRect(bx, by, btnW, 22, th.panelDark);
