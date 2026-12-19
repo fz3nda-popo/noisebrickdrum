@@ -14,6 +14,13 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <direct.h>
+#define NB_MKDIR(path) _mkdir(path)
+#else
+#define NB_MKDIR(path) mkdir(path, 0755)
+#endif
+
 namespace nb {
 
 // ============================================================================
@@ -32,7 +39,7 @@ public:
     bool start(char* outFileName, size_t outNameSize) {
         if (recording_.load()) return false;
 
-        mkdir(RECORDS_DIR, 0755);
+        NB_MKDIR(RECORDS_DIR);
 
         char fullPath[128];
         char shortName[40];
@@ -134,7 +141,7 @@ private:
         std::fwrite("RIFF", 1, 4, f);
         std::fwrite(&chunkSize, 4, 1, f);
         std::fwrite("WAVE", 1, 4, f);
-        std::fwrite("fmt ", 1, 4, f);
+        std::fwrite(&fmtMarker(), 1, 4, f);
         std::fwrite(&subchunk1Size, 4, 1, f);
         std::fwrite(&audioFormat, 2, 1, f);
         std::fwrite(&numChannels, 2, 1, f);
@@ -144,6 +151,11 @@ private:
         std::fwrite(&bitsPerSample, 2, 1, f);
         std::fwrite("data", 1, 4, f);
         std::fwrite(&dataSize, 4, 1, f);
+    }
+
+    static const char (&fmtMarker())[5] {
+        static constexpr char kFmt[5] = "fmt ";
+        return kFmt;
     }
 
     std::vector<int16_t> ring_;
@@ -229,11 +241,34 @@ private:
 };
 
 // ============================================================================
+// СИНХРОНИЗАЦИЯ ЯЧЕЕК ПАМЯТИ ПАТТЕРНОВ M01..M16
+// ============================================================================
+inline void saveChannelsToSlot(DrumPreset& preset, int slotIdx, const char* customTag = nullptr) {
+    if (slotIdx < 0 || slotIdx >= NUM_PATTERN_SLOTS) return;
+    PatternSlot& sl = preset.slots[slotIdx];
+    sl.used = true;
+    if (sl.repeats < 1 || sl.repeats > 16) sl.repeats = 2;
+    sl.channels = preset.channels;
+    if (customTag) {
+        std::snprintf(sl.tag, sizeof(sl.tag), "%s", customTag);
+    } else if (std::strcmp(sl.tag, "EMPTY") == 0 || sl.tag[0] == '\0') {
+        std::snprintf(sl.tag, sizeof(sl.tag), "PAT%02d", slotIdx + 1);
+    }
+}
+
+inline void loadSlotToChannels(DrumPreset& preset, int slotIdx) {
+    if (slotIdx < 0 || slotIdx >= NUM_PATTERN_SLOTS) return;
+    if (!preset.slots[slotIdx].used) return;
+    preset.channels = preset.slots[slotIdx].channels;
+}
+
+// ============================================================================
 // 5 ЗАВОДСКИХ ЖАНРОВЫХ ПРЕСЕТОВ (ELECTRO, DNB, HIPHOP, JAZZ, TRIPHOP)
 // ============================================================================
 void initFactoryPreset(int index, DrumPreset& preset, DrumSequencer& seq) {
     preset = DrumPreset{};
     preset.isSaved = false;
+    preset.loopPlay = true;
     int genre = ((index >= 0 && index < NUM_FACTORY_PRESETS) ? index : 0);
 
     switch (genre) {
@@ -401,6 +436,10 @@ void initFactoryPreset(int index, DrumPreset& preset, DrumSequencer& seq) {
             break;
         }
     }
+
+    // Сохраняем загруженный бит в первую ячейку M01
+    preset.slots[0].repeats = 4;
+    saveChannelsToSlot(preset, 0, "MAIN");
 }
 
 // ============================================================================
@@ -422,7 +461,8 @@ void scanAllPresetSlots(UiState& ui) {
 }
 
 bool savePresetToDisk(int slotIndex, DrumPreset& preset, UiState& ui) {
-    mkdir(PRESETS_DIR, 0755);
+    NB_MKDIR(PRESETS_DIR);
+    saveChannelsToSlot(preset, ui.playingSlot);
     char path[128];
     std::snprintf(path, sizeof(path), "%s/preset_%03d.bin", PRESETS_DIR, slotIndex + 1);
     FILE* f = std::fopen(path, "wb");
@@ -465,7 +505,6 @@ struct AppContext {
     CpuMonitor cpuMon;
     BacklightManager backlight;
 
-    // Состояния зажатых модификаторов
     bool btnSelect = false;
     bool btnA      = false;
     bool btnB      = false;
@@ -473,17 +512,16 @@ struct AppContext {
     bool btnR1     = false;
     bool btnL2     = false;
     bool btnR2     = false;
-	bool hatUp     = false;
+    bool hatUp     = false;
     bool hatDown   = false;
     bool hatLeft   = false;
     bool hatRight  = false;
     bool running   = true;
-    int navHoldFrames = 0;
 
-
-    // Таймер плавного непрерывного вращения крутилок при удержании
     int knobHoldDir    = 0;
     int knobHoldFrames = 0;
+    int navHoldFrames  = 0;
+    int prevStepCh0    = 0;
 };
 
 void audioCallback(void* userdata, Uint8* stream, int lenBytes) {
@@ -494,6 +532,32 @@ void audioCallback(void* userdata, Uint8* stream, int lenBytes) {
     int scopeDecim = 0;
     for (int i = 0; i < numFrames; ++i) {
         app->sequencer.tickSample(app->preset, app->engine);
+
+        // Отслеживание конца такта на CH1 для цепочки паттернов при LOOP:OFF
+        if (app->sequencer.isPlaying()) {
+            int curStep = app->sequencer.getCurrentStep(0);
+            if (curStep == 0 && app->prevStepCh0 != 0) {
+                if (!app->preset.loopPlay) {
+                    int pSlot = app->ui.playingSlot;
+                    int reps = std::max(1, app->preset.slots[pSlot].repeats);
+                    if (app->ui.barInSlot < reps) {
+                        ++app->ui.barInSlot;
+                    } else {
+                        saveChannelsToSlot(app->preset, pSlot);
+                        app->ui.barInSlot = 1;
+                        for (int off = 1; off <= NUM_PATTERN_SLOTS; ++off) {
+                            int next = (pSlot + off) % NUM_PATTERN_SLOTS;
+                            if (app->preset.slots[next].used) {
+                                app->ui.playingSlot = next;
+                                loadSlotToChannels(app->preset, next);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            app->prevStepCh0 = curStep;
+        }
 
         float l = 0.0f;
         float r = 0.0f;
@@ -515,7 +579,7 @@ void audioCallback(void* userdata, Uint8* stream, int lenBytes) {
 }
 
 // ============================================================================
-// УПРАВЛЕНИЕ ЗАПИСЬЮ WAV (ИЗ МЕНЮ ИЛИ ПО ГОРЯЧЕЙ КЛАВИШЕ)
+// ЗАПИСЬ WAV
 // ============================================================================
 void toggleWavRecording(AppContext& app) {
     char toastBuf[64];
@@ -536,23 +600,133 @@ void toggleWavRecording(AppContext& app) {
 }
 
 // ============================================================================
-// ПЛАВНОЕ ВРАЩЕНИЕ КРУТИЛОК (МАСТЕР-РЕВЕРБ И ПАРАМЕТРЫ КАНАЛА)
+// ДЕЙСТВИЯ НИЖНЕЙ ПАНЕЛИ ЯЧЕЕК ПАМЯТИ (COPY / PASTE / NEW / CLEAR / REPS / LOOP)
+// ============================================================================
+void executePatternAction(AppContext& app, int actionIdx) {
+    int idx = app.ui.selectedSlot;
+    PatternSlot& sl = app.preset.slots[idx];
+    char msg[64];
+
+    switch (actionIdx) {
+        case 0: // COPY
+            if (idx == app.ui.playingSlot) {
+                saveChannelsToSlot(app.preset, idx);
+            }
+            app.ui.clipboardSlot = idx;
+            app.ui.clearConfirmSlot = -1;
+            std::snprintf(msg, sizeof(msg), "COPIED PATTERN M%02d TO CLIPBOARD", idx + 1);
+            app.ui.showToast(msg, 120, false);
+            break;
+
+        case 1: { // PASTE
+            app.ui.clearConfirmSlot = -1;
+            int srcIdx = app.ui.clipboardSlot;
+            if (srcIdx < 0 || srcIdx >= NUM_PATTERN_SLOTS) {
+                app.ui.showToast("CLIPBOARD EMPTY - COPY A SLOT FIRST", 120, true);
+                break;
+            }
+            SDL_LockAudio();
+            sl.used = true;
+            sl.repeats = std::clamp(app.preset.slots[srcIdx].repeats, 1, 16);
+            sl.channels = app.preset.slots[srcIdx].channels;
+            std::snprintf(sl.tag, sizeof(sl.tag), "CPY%02d", srcIdx + 1);
+            if (idx == app.ui.playingSlot) {
+                app.preset.channels = sl.channels;
+            }
+            SDL_UnlockAudio();
+            std::snprintf(msg, sizeof(msg), "PASTED M%02d -> M%02d", srcIdx + 1, idx + 1);
+            app.ui.showToast(msg, 120, false);
+            break;
+        }
+
+        case 2: // NEW (пустой паттерн в выбранной ячейке)
+            app.ui.clearConfirmSlot = -1;
+            SDL_LockAudio();
+            saveChannelsToSlot(app.preset, app.ui.playingSlot);
+            sl.used = true;
+            sl.repeats = 2;
+            std::snprintf(sl.tag, sizeof(sl.tag), "USER");
+            for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
+                sl.channels[ch] = app.preset.channels[ch];
+                for (int s = 0; s < MAX_STEPS; ++s) {
+                    sl.channels[ch].steps[s] = StepData{};
+                }
+            }
+            app.ui.playingSlot = idx;
+            app.ui.barInSlot = 1;
+            app.preset.channels = sl.channels;
+            SDL_UnlockAudio();
+            std::snprintf(msg, sizeof(msg), "CREATED EMPTY PATTERN IN M%02d", idx + 1);
+            app.ui.showToast(msg, 120, false);
+            break;
+
+        case 3: // CLEAR (с двухшаговым подтверждением)
+            if (app.ui.clearConfirmSlot != idx) {
+                app.ui.clearConfirmSlot = idx;
+                app.ui.clearConfirmTimer = 220;
+                std::snprintf(msg, sizeof(msg), "CLEAR M%02d? PRESS [A] AGAIN TO CONFIRM", idx + 1);
+                app.ui.showToast(msg, 220, true);
+            } else {
+                app.ui.clearConfirmSlot = -1;
+                app.ui.clearConfirmTimer = 0;
+                SDL_LockAudio();
+                sl.used = false;
+                sl.repeats = 1;
+                std::snprintf(sl.tag, sizeof(sl.tag), "EMPTY");
+                for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
+                    for (int s = 0; s < MAX_STEPS; ++s) {
+                        sl.channels[ch].steps[s] = StepData{};
+                    }
+                }
+                if (idx == app.ui.playingSlot) {
+                    app.preset.channels = sl.channels;
+                }
+                SDL_UnlockAudio();
+                std::snprintf(msg, sizeof(msg), "CLEARED PATTERN SLOT M%02d", idx + 1);
+                app.ui.showToast(msg, 120, false);
+            }
+            break;
+
+        case 4: // REPS (x1..x16)
+            app.ui.clearConfirmSlot = -1;
+            sl.repeats = (sl.repeats % 16) + 1;
+            std::snprintf(msg, sizeof(msg), "M%02d PLAY COUNT: x%d", idx + 1, sl.repeats);
+            app.ui.showToast(msg, 95, false);
+            break;
+
+        case 5: // LOOP PLAY ON / OFF
+            app.ui.clearConfirmSlot = -1;
+            SDL_LockAudio();
+            app.preset.loopPlay = !app.preset.loopPlay;
+            app.ui.barInSlot = 1;
+            SDL_UnlockAudio();
+            if (app.preset.loopPlay) {
+                app.ui.showToast("LOOP PLAY: ON (CYCLING ACTIVE SLOT)", 120, false);
+            } else {
+                app.ui.showToast("LOOP PLAY: OFF (PLAYING FULL CHAIN)", 120, false);
+            }
+            break;
+    }
+}
+
+// ============================================================================
+// РЕГУЛИРОВКА РЕВЕРБА И ВСЕХ 16 ЭЛЕМЕНТОВ КАНАЛА (СЕТКА 2x8)
 // ============================================================================
 void adjustReverbKnob(AppContext& app, int dir, bool fine) {
     MasterReverbParams& rv = app.preset.reverb;
     float step = fine ? 0.01f : 0.03f;
 
     switch (app.ui.selectedRevKnob) {
-        case 0: // REV MIX
+        case 0:
             rv.mix = clampf(rv.mix + static_cast<float>(dir) * step, 0.0f, 1.0f);
             break;
-        case 1: // REV SIZE
+        case 1:
             rv.size = clampf(rv.size + static_cast<float>(dir) * step, 0.05f, 0.98f);
             break;
-        case 2: // REV FLT
+        case 2:
             rv.cutoff = clampf(rv.cutoff + static_cast<float>(dir) * step, 0.0f, 1.0f);
             break;
-        case 3: { // FLT MODE (LP / BP / HP)
+        case 3: {
             int m = (static_cast<int>(rv.fltMode) + dir + static_cast<int>(FilterMode::COUNT)) % static_cast<int>(FilterMode::COUNT);
             rv.fltMode = static_cast<FilterMode>(m);
             break;
@@ -563,91 +737,87 @@ void adjustReverbKnob(AppContext& app, int dir, bool fine) {
 void adjustSynthKnob(AppContext& app, int dir, bool fine) {
     ChannelParams& cp = app.preset.channels[app.ui.activeChannel];
     float stepF = fine ? 0.01f : 0.03f;
-    int knob = app.ui.selectedKnob;
+    int idx = app.ui.selectedKnob;
 
-    if (app.ui.activePage == 0) {
-        switch (knob) {
-            case 0: { // SRC
-                int v = (static_cast<int>(cp.source) + dir + static_cast<int>(SynthSource::COUNT)) % static_cast<int>(SynthSource::COUNT);
-                cp.source = static_cast<SynthSource>(v);
-                break;
-            }
-            case 1: // PITCH
-                cp.pitch = clampf(cp.pitch + static_cast<float>(dir) * (fine ? 0.25f : 1.0f), 12.0f, 96.0f);
-                break;
-            case 2: // SHAPE
-                cp.shape = clampf(cp.shape + static_cast<float>(dir) * stepF * 2.0f, -1.0f, 1.0f);
-                break;
-            case 3: // DECAY
-                cp.decay = clampf(cp.decay + static_cast<float>(dir) * stepF, 0.01f, 1.0f);
-                break;
-            case 4: { // DIST
-                int v = (static_cast<int>(cp.distMode) + dir + static_cast<int>(DistMode::COUNT)) % static_cast<int>(DistMode::COUNT);
-                cp.distMode = static_cast<DistMode>(v);
-                break;
-            }
-            case 5: // DRIVE
-                cp.drive = clampf(cp.drive + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
-                break;
-            case 6: // CUTOFF
-                cp.cutoff = clampf(cp.cutoff + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
-                break;
-            case 7: // RES/FLT
-                if (fine) {
-                    int m = (static_cast<int>(cp.fltMode) + dir + static_cast<int>(FilterMode::COUNT)) % static_cast<int>(FilterMode::COUNT);
-                    cp.fltMode = static_cast<FilterMode>(m);
-                } else {
-                    cp.resonance = clampf(cp.resonance + static_cast<float>(dir) * stepF, 0.0f, 0.95f);
-                }
-                break;
+    switch (idx) {
+        case 0: { // SRC
+            int v = (static_cast<int>(cp.source) + dir + static_cast<int>(SynthSource::COUNT)) % static_cast<int>(SynthSource::COUNT);
+            cp.source = static_cast<SynthSource>(v);
+            break;
         }
-    } else {
-        switch (knob) {
-            case 0: // LEN
-                cp.length = std::clamp(cp.length + dir, 1, MAX_STEPS);
-                if (cp.algo != RhythmAlgo::MAN) {
-                    app.sequencer.regenerateChannelPattern(cp, app.ui.activeChannel);
-                }
-                break;
-            case 1: { // ALGO
-                int v = (static_cast<int>(cp.algo) + dir + static_cast<int>(RhythmAlgo::COUNT)) % static_cast<int>(RhythmAlgo::COUNT);
-                cp.algo = static_cast<RhythmAlgo>(v);
+        case 1: // PITCH
+            cp.pitch = clampf(cp.pitch + static_cast<float>(dir) * (fine ? 0.25f : 1.0f), 12.0f, 96.0f);
+            break;
+        case 2: // SHAPE
+            cp.shape = clampf(cp.shape + static_cast<float>(dir) * stepF * 2.0f, -1.0f, 1.0f);
+            break;
+        case 3: // DECAY
+            cp.decay = clampf(cp.decay + static_cast<float>(dir) * stepF, 0.01f, 1.0f);
+            break;
+        case 4: { // DIST
+            int v = (static_cast<int>(cp.distMode) + dir + static_cast<int>(DistMode::COUNT)) % static_cast<int>(DistMode::COUNT);
+            cp.distMode = static_cast<DistMode>(v);
+            break;
+        }
+        case 5: // DRIVE
+            cp.drive = clampf(cp.drive + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
+            break;
+        case 6: // CUTOF
+            cp.cutoff = clampf(cp.cutoff + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
+            break;
+        case 7: // RES / FLT
+            if (fine) {
+                int m = (static_cast<int>(cp.fltMode) + dir + static_cast<int>(FilterMode::COUNT)) % static_cast<int>(FilterMode::COUNT);
+                cp.fltMode = static_cast<FilterMode>(m);
+            } else {
+                cp.resonance = clampf(cp.resonance + static_cast<float>(dir) * stepF, 0.0f, 0.95f);
+            }
+            break;
+        case 8: // LEN
+            cp.length = std::clamp(cp.length + dir, 1, MAX_STEPS);
+            if (cp.algo != RhythmAlgo::MAN) {
                 app.sequencer.regenerateChannelPattern(cp, app.ui.activeChannel);
-                char msg[64];
-                std::snprintf(msg, sizeof(msg), "%s: PATTERN GENERATED (%s)",
-                              CHANNEL_LABELS[app.ui.activeChannel], ALGO_NAMES[v]);
-                app.ui.showToast(msg, 110, false);
-                break;
             }
-            case 2: { // RATCHET
-                int v = (static_cast<int>(cp.ratchet) + dir + static_cast<int>(RatchetMode::COUNT)) % static_cast<int>(RatchetMode::COUNT);
-                cp.ratchet = static_cast<RatchetMode>(v);
-                break;
-            }
-            case 3: // REV.STEP
-                cp.revStepProb = clampf(cp.revStepProb + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
-                break;
-            case 4: // PERLIN
-                cp.perlinAmt = clampf(cp.perlinAmt + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
-                break;
-            case 5: // REV SND
-                cp.revSend = clampf(cp.revSend + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
-                break;
-            case 6: // PAN
-                cp.pan = clampf(cp.pan + static_cast<float>(dir) * stepF * 2.0f, -1.0f, 1.0f);
-                break;
-            case 7: // VOL
-                cp.volume = clampf(cp.volume + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
-                break;
+            break;
+        case 9: { // ALGO
+            int v = (static_cast<int>(cp.algo) + dir + static_cast<int>(RhythmAlgo::COUNT)) % static_cast<int>(RhythmAlgo::COUNT);
+            cp.algo = static_cast<RhythmAlgo>(v);
+            app.sequencer.regenerateChannelPattern(cp, app.ui.activeChannel);
+            char msg[64];
+            std::snprintf(msg, sizeof(msg), "%s: PATTERN GENERATED (%s)",
+                          CHANNEL_LABELS[app.ui.activeChannel], ALGO_NAMES[v]);
+            app.ui.showToast(msg, 110, false);
+            break;
         }
+        case 10: { // RATCH
+            int v = (static_cast<int>(cp.ratchet) + dir + static_cast<int>(RatchetMode::COUNT)) % static_cast<int>(RatchetMode::COUNT);
+            cp.ratchet = static_cast<RatchetMode>(v);
+            break;
+        }
+        case 11: // REV.S
+            cp.revStepProb = clampf(cp.revStepProb + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
+            break;
+        case 12: // PERLN
+            cp.perlinAmt = clampf(cp.perlinAmt + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
+            break;
+        case 13: // R.SND
+            cp.revSend = clampf(cp.revSend + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
+            break;
+        case 14: // PAN
+            cp.pan = clampf(cp.pan + static_cast<float>(dir) * stepF * 2.0f, -1.0f, 1.0f);
+            break;
+        case 15: // VOL
+            cp.volume = clampf(cp.volume + static_cast<float>(dir) * stepF, 0.0f, 1.0f);
+            break;
     }
+
+    saveChannelsToSlot(app.preset, app.ui.playingSlot);
 }
 
 // ============================================================================
-// СКВОЗНАЯ 2D-НАВИГАЦИЯ КРЕСТОВИНОЙ ПО ВСЕМ 4 ЯРУСАМ ЭКРАНА
+// СКВОЗНАЯ 2D-НАВИГАЦИЯ КРЕСТОВИНОЙ ПО ВСЕМ ЯРУСАМ ЭКРАНА
 // ============================================================================
 void handleDirectionInput(AppContext& app, int dx, int dy) {
-    // 1. Навигация в основном всплывающем меню
     if (app.ui.menuOpen) {
         if (dy != 0) {
             app.ui.menuCursor = (app.ui.menuCursor + dy + UiState::MENU_ITEM_COUNT) % UiState::MENU_ITEM_COUNT;
@@ -667,7 +837,7 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
         return;
     }
 
-    // 2. Select + D-Pad: Up/Down = BPM (±1), Left/Right = SWING (±1%)
+    // Select + D-Pad: Up/Down = BPM (±1), Left/Right = SWING (±1%)
     if (app.btnSelect) {
         char msg[48];
         if (dy != 0) {
@@ -683,7 +853,6 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
         return;
     }
 
-    // 3. Модификаторы A / B + Left/Right для управления без бамперов
     if (dx != 0 && app.ui.focus == FocusZone::SEQUENCER && app.btnB) {
         ChannelParams& cp = app.preset.channels[app.ui.activeChannel];
         StepData& step = cp.steps[app.ui.selectedStep];
@@ -698,6 +867,7 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
             step.plock.hasReverse = false;
             step.plock.tapeReverse = false;
         }
+        saveChannelsToSlot(app.preset, app.ui.playingSlot);
         SDL_UnlockAudio();
         char msg[64];
         std::snprintf(msg, sizeof(msg), "STEP %02d: P-LOCK SAVED (PITCH %+d)",
@@ -706,7 +876,8 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
         return;
     }
 
-    if (dx != 0 && (app.ui.focus == FocusZone::SYNTH_KNOBS || app.ui.focus == FocusZone::REVERB_KNOBS) && app.btnA) {
+    if (dx != 0 && app.ui.activePage == 0 &&
+        (app.ui.focus == FocusZone::SYNTH_KNOBS || app.ui.focus == FocusZone::REVERB_KNOBS) && app.btnA) {
         SDL_LockAudio();
         if (app.ui.focus == FocusZone::REVERB_KNOBS) {
             adjustReverbKnob(app, dx, app.btnB);
@@ -717,7 +888,8 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
         return;
     }
 
-    // 4. Сквозное перемещение по 4 ярусам экрана
+    app.ui.clearConfirmSlot = -1;
+
     switch (app.ui.focus) {
         case FocusZone::REVERB_KNOBS:
             if (dx != 0) {
@@ -751,32 +923,65 @@ void handleDirectionInput(AppContext& app, int dx, int dy) {
                 app.ui.focus = FocusZone::SEQUENCER;
             } else if (dy > 0) {
                 app.ui.focus = FocusZone::SYNTH_KNOBS;
-                app.ui.selectedKnob = (app.ui.selectedTab == 0) ? 0 : 2;
             }
             break;
 
         case FocusZone::SYNTH_KNOBS:
+            if (app.ui.activePage == 0) {
+                // Сетка 2x8 (индексы 0..15)
+                if (dx != 0) {
+                    int row = app.ui.selectedKnob / 8;
+                    int col = (app.ui.selectedKnob % 8 + dx + 8) % 8;
+                    app.ui.selectedKnob = row * 8 + col;
+                }
+                if (dy < 0) {
+                    if (app.ui.selectedKnob >= 8) {
+                        app.ui.selectedKnob -= 8;
+                    } else {
+                        app.ui.focus = FocusZone::PAGE_TABS;
+                        app.ui.selectedTab = app.ui.activePage;
+                    }
+                } else if (dy > 0 && app.ui.selectedKnob < 8) {
+                    app.ui.selectedKnob += 8;
+                }
+            } else {
+                // Сетка 4x4 ячеек памяти M01..M16
+                int row = app.ui.selectedSlot / 4;
+                int col = app.ui.selectedSlot % 4;
+                if (dx != 0) {
+                    col = (col + dx + 4) % 4;
+                    app.ui.selectedSlot = row * 4 + col;
+                }
+                if (dy < 0) {
+                    if (row > 0) {
+                        app.ui.selectedSlot = (row - 1) * 4 + col;
+                    } else {
+                        app.ui.focus = FocusZone::PAGE_TABS;
+                        app.ui.selectedTab = app.ui.activePage;
+                    }
+                } else if (dy > 0) {
+                    if (row < 3) {
+                        app.ui.selectedSlot = (row + 1) * 4 + col;
+                    } else {
+                        app.ui.focus = FocusZone::PATTERN_ACTIONS;
+                    }
+                }
+            }
+            break;
+
+        case FocusZone::PATTERN_ACTIONS:
             if (dx != 0) {
-                int row = app.ui.selectedKnob / 4;
-                int col = (app.ui.selectedKnob % 4 + dx + 4) % 4;
-                app.ui.selectedKnob = row * 4 + col;
+                app.ui.selectedAction = (app.ui.selectedAction + dx + 6) % 6;
             }
             if (dy < 0) {
-                if (app.ui.selectedKnob >= 4) {
-                    app.ui.selectedKnob -= 4;
-                } else {
-                    app.ui.focus = FocusZone::PAGE_TABS;
-                    app.ui.selectedTab = app.ui.activePage;
-                }
-            } else if (dy > 0 && app.ui.selectedKnob < 4) {
-                app.ui.selectedKnob += 4;
+                app.ui.focus = FocusZone::SYNTH_KNOBS;
             }
             break;
     }
 }
 
 // ============================================================================
-// ОБРАБОТКА НАЖАТИЯ И УДЕРЖАНИЯ КНОПОК (L1/R1 КРУТИЛКИ, L2/R2 КАНАЛЫ)
+// ОБРАБОТКА НАЖАТИЯ И УДЕРЖАНИЯ КНОПОК
 // ============================================================================
 void handleButtonDown(AppContext& app, uint8_t btn) {
     if (btn == JOY_SELECT) { app.btnSelect = true; return; }
@@ -787,7 +992,6 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
     if (btn == JOY_L2)     { app.btnL2 = true; }
     if (btn == JOY_R2)     { app.btnR2 = true; }
 
-    // Аппаратные кнопки громкости/яркости
     if (btn == JOY_VOL_UP) {
         app.backlight.adjust(10);
         app.ui.backlightPct = app.backlight.getPercent();
@@ -799,13 +1003,11 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         return;
     }
 
-    // Выход по Select + Start
     if (app.btnSelect && btn == JOY_START) {
         app.running = false;
         return;
     }
 
-    // Открытие / закрытие основного всплывающего меню
     if (btn == JOY_MENU) {
         app.ui.menuOpen = !app.ui.menuOpen;
         app.ui.overwriteConfirm = false;
@@ -816,7 +1018,6 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         return;
     }
 
-    // Обработка действий внутри основного меню (10 пунктов)
     if (app.ui.menuOpen) {
         if (btn == JOY_B) {
             app.ui.menuOpen = false;
@@ -826,24 +1027,29 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
             char msg[64];
 
             switch (app.ui.menuCursor) {
-                case 0: // THEME
+                case 0:
                     app.ui.themeIndex = (app.ui.themeIndex + 1) % NUM_THEMES;
                     std::snprintf(msg, sizeof(msg), "THEME: %s", THEMES[app.ui.themeIndex].name);
                     app.ui.showToast(msg, 90, false);
                     break;
 
-                case 1: // PRESET SLOT (циклическое перелистывание по A)
+                case 1:
                     app.ui.menuSlotCursor = (app.ui.menuSlotCursor + 1) % MAX_PRESETS;
                     app.ui.overwriteConfirm = false;
                     break;
 
-                case 2: { // LOAD PRESET FROM SLOT
+                case 2: {
                     app.ui.overwriteConfirm = false;
                     SDL_LockAudio();
                     bool ok = loadPresetFromDisk(slot, app.preset);
                     if (!ok && slot < NUM_FACTORY_PRESETS) {
                         initFactoryPreset(slot, app.preset, app.sequencer);
                         ok = true;
+                    }
+                    if (ok) {
+                        app.ui.playingSlot = 0;
+                        app.ui.selectedSlot = 0;
+                        app.ui.barInSlot = 1;
                     }
                     SDL_UnlockAudio();
 
@@ -863,7 +1069,7 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                     break;
                 }
 
-                case 3: { // SAVE PRESET TO SLOT (с предупреждением при перезаписи *)
+                case 3: {
                     if (app.ui.slotHasFile[slot] && !app.ui.overwriteConfirm) {
                         app.ui.overwriteConfirm = true;
                         std::snprintf(msg, sizeof(msg), "OVERWRITE SLOT P%02d*? PRESS [A] AGAIN TO CONFIRM", slot + 1);
@@ -887,40 +1093,46 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                     break;
                 }
 
-                case 4: // WAV RECORDING
+                case 4:
                     toggleWavRecording(app);
                     app.ui.menuOpen = false;
                     break;
 
-                case 5: // RND: CHANNEL SOUND ONLY
+                case 5:
                     SDL_LockAudio();
                     app.sequencer.randomizeChannelSound(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
+                    saveChannelsToSlot(app.preset, app.ui.playingSlot);
                     SDL_UnlockAudio();
                     std::snprintf(msg, sizeof(msg), "%s: SYNTH & DESTROY RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
                     app.ui.showToast(msg, 120, false);
                     app.ui.menuOpen = false;
                     break;
 
-                case 6: // RND: CHANNEL FULL
+                case 6:
                     SDL_LockAudio();
                     app.sequencer.randomizeChannelFull(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
+                    saveChannelsToSlot(app.preset, app.ui.playingSlot);
                     SDL_UnlockAudio();
                     std::snprintf(msg, sizeof(msg), "%s: FULL CHANNEL & RHYTHM RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
                     app.ui.showToast(msg, 120, false);
                     app.ui.menuOpen = false;
                     break;
 
-                case 7: // RND: GLOBAL CHAOS BLAST
+                case 7:
                     SDL_LockAudio();
                     app.sequencer.randomizeGlobalChaos(app.preset);
+                    saveChannelsToSlot(app.preset, app.ui.playingSlot);
                     SDL_UnlockAudio();
                     app.ui.showToast("GLOBAL CHAOS BLAST! ALL 4 CHANNELS REBUILT", 130, false);
                     app.ui.menuOpen = false;
                     break;
 
-                case 8: // RESET TO DEFAULT PRESET
+                case 8:
                     SDL_LockAudio();
                     initFactoryPreset(app.ui.presetIndex, app.preset, app.sequencer);
+                    app.ui.playingSlot = 0;
+                    app.ui.selectedSlot = 0;
+                    app.ui.barInSlot = 1;
                     SDL_UnlockAudio();
                     if (app.ui.presetIndex < NUM_FACTORY_PRESETS) {
                         std::snprintf(msg, sizeof(msg), "RESET TO DEFAULT P%02d [%s]",
@@ -932,7 +1144,7 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                     app.ui.menuOpen = false;
                     break;
 
-                case 9: // EXIT TO KNULLI
+                case 9:
                     app.running = false;
                     break;
             }
@@ -940,7 +1152,6 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         return;
     }
 
-    // Live Chaos Hold (зажатие L1 + R1)
     if (app.btnL1 && app.btnR1) {
         SDL_LockAudio();
         app.sequencer.beginLiveHold(app.preset);
@@ -948,24 +1159,26 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         return;
     }
 
-    // Быстрые комбинации с зажатым SELECT
     if (app.btnSelect) {
         char msg[64];
         if (btn == JOY_Y) {
             SDL_LockAudio();
             app.sequencer.randomizeChannelFull(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
+            saveChannelsToSlot(app.preset, app.ui.playingSlot);
             SDL_UnlockAudio();
             std::snprintf(msg, sizeof(msg), "%s: FULL CHANNEL & RHYTHM RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
             app.ui.showToast(msg, 120, false);
         } else if (btn == JOY_A) {
             SDL_LockAudio();
             app.sequencer.randomizeChannelSound(app.preset.channels[app.ui.activeChannel], app.ui.activeChannel);
+            saveChannelsToSlot(app.preset, app.ui.playingSlot);
             SDL_UnlockAudio();
             std::snprintf(msg, sizeof(msg), "%s: SYNTH & DESTROY RANDOMIZED", CHANNEL_LABELS[app.ui.activeChannel]);
             app.ui.showToast(msg, 120, false);
         } else if (btn == JOY_B) {
             SDL_LockAudio();
             app.sequencer.randomizeGlobalChaos(app.preset);
+            saveChannelsToSlot(app.preset, app.ui.playingSlot);
             SDL_UnlockAudio();
             app.ui.showToast("GLOBAL CHAOS BLAST! ALL 4 CHANNELS REBUILT", 130, false);
         } else if (btn == JOY_X) {
@@ -974,18 +1187,31 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         return;
     }
 
-    // Обычные нажатия кнопок
     ChannelParams& cp = app.preset.channels[app.ui.activeChannel];
     StepData& step = cp.steps[app.ui.selectedStep];
 
     switch (btn) {
         case JOY_START:
             SDL_LockAudio();
-            app.sequencer.setPlaying(!app.sequencer.isPlaying());
+            if (!app.sequencer.isPlaying()) {
+                app.ui.barInSlot = 1;
+                if (!app.preset.loopPlay) {
+                    // В режиме трека начинаем с первой заполненной ячейки
+                    for (int s = 0; s < NUM_PATTERN_SLOTS; ++s) {
+                        if (app.preset.slots[s].used) {
+                            app.ui.playingSlot = s;
+                            loadSlotToChannels(app.preset, s);
+                            break;
+                        }
+                    }
+                }
+                app.sequencer.setPlaying(true);
+            } else {
+                app.sequencer.setPlaying(false);
+            }
             SDL_UnlockAudio();
             break;
 
-        // L2 / R2: переключение активного канала (CH 1..4)
         case JOY_L2:
             app.ui.activeChannel = (app.ui.activeChannel + NUM_CHANNELS - 1) % NUM_CHANNELS;
             break;
@@ -996,6 +1222,7 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
 
         case JOY_X: {
             cp.muted = !cp.muted;
+            saveChannelsToSlot(app.preset, app.ui.playingSlot);
             char msg[48];
             std::snprintf(msg, sizeof(msg), "%s: %s", CHANNEL_LABELS[app.ui.activeChannel], cp.muted ? "MUTED" : "UNMUTED");
             app.ui.showToast(msg, 80, false);
@@ -1005,11 +1232,15 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         case JOY_Y:
             app.ui.activePage = 1 - app.ui.activePage;
             app.ui.selectedTab = app.ui.activePage;
+            if (app.ui.focus == FocusZone::PATTERN_ACTIONS && app.ui.activePage == 0) {
+                app.ui.focus = FocusZone::SYNTH_KNOBS;
+            }
             break;
 
         case JOY_A:
             if (app.ui.focus == FocusZone::SEQUENCER) {
                 step.active = !step.active;
+                saveChannelsToSlot(app.preset, app.ui.playingSlot);
                 if (step.active) {
                     SDL_LockAudio();
                     app.engine.triggerChannel(app.ui.activeChannel, cp, step.accent ? 1.32f : 1.0f);
@@ -1017,6 +1248,23 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                 }
             } else if (app.ui.focus == FocusZone::PAGE_TABS) {
                 app.ui.activePage = app.ui.selectedTab;
+            } else if (app.ui.activePage == 1 && app.ui.focus == FocusZone::SYNTH_KNOBS) {
+                int sIdx = app.ui.selectedSlot;
+                if (app.preset.slots[sIdx].used) {
+                    SDL_LockAudio();
+                    saveChannelsToSlot(app.preset, app.ui.playingSlot);
+                    app.ui.playingSlot = sIdx;
+                    app.ui.barInSlot = 1;
+                    loadSlotToChannels(app.preset, sIdx);
+                    SDL_UnlockAudio();
+                    char msg[48];
+                    std::snprintf(msg, sizeof(msg), "ACTIVE PATTERN: M%02d", sIdx + 1);
+                    app.ui.showToast(msg, 100, false);
+                } else {
+                    executePatternAction(app, 2); // NEW в пустой ячейке
+                }
+            } else if (app.ui.activePage == 1 && app.ui.focus == FocusZone::PATTERN_ACTIONS) {
+                executePatternAction(app, app.ui.selectedAction);
             } else {
                 SDL_LockAudio();
                 app.engine.triggerChannel(app.ui.activeChannel, cp, 1.0f);
@@ -1027,10 +1275,10 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
         case JOY_B:
             if (app.ui.focus == FocusZone::SEQUENCER && step.active) {
                 step.accent = !step.accent;
+                saveChannelsToSlot(app.preset, app.ui.playingSlot);
             }
             break;
 
-        // L1 / R1: вращение выбранной крутилки (с плавным автоповтором при удержании) или вероятность шага
         case JOY_L1:
         case JOY_R1: {
             int dir = (btn == JOY_R1) ? 1 : -1;
@@ -1050,6 +1298,7 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                         step.plock.hasReverse = false;
                         step.plock.tapeReverse = false;
                     }
+                    saveChannelsToSlot(app.preset, app.ui.playingSlot);
                     char msg[64];
                     std::snprintf(msg, sizeof(msg), "STEP %02d: P-LOCK SAVED (PITCH %+d)",
                                   app.ui.selectedStep + 1, static_cast<int>(step.plock.pitchOffset));
@@ -1057,11 +1306,18 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                 } else {
                     int p = (static_cast<int>(step.prob) + dir + static_cast<int>(StepProb::COUNT)) % static_cast<int>(StepProb::COUNT);
                     step.prob = static_cast<StepProb>(p);
+                    saveChannelsToSlot(app.preset, app.ui.playingSlot);
                 }
             } else if (app.ui.focus == FocusZone::REVERB_KNOBS) {
                 adjustReverbKnob(app, dir, app.btnB);
-            } else if (app.ui.focus == FocusZone::SYNTH_KNOBS) {
+            } else if (app.ui.activePage == 0 && app.ui.focus == FocusZone::SYNTH_KNOBS) {
                 adjustSynthKnob(app, dir, app.btnB);
+            } else if (app.ui.activePage == 1 && (app.ui.focus == FocusZone::SYNTH_KNOBS || app.ui.focus == FocusZone::PATTERN_ACTIONS)) {
+                PatternSlot& sl = app.preset.slots[app.ui.selectedSlot];
+                sl.repeats = std::clamp(sl.repeats + dir, 1, 16);
+                char msg[48];
+                std::snprintf(msg, sizeof(msg), "M%02d PLAY COUNT: x%d", app.ui.selectedSlot + 1, sl.repeats);
+                app.ui.showToast(msg, 85, false);
             } else if (app.ui.focus == FocusZone::PAGE_TABS) {
                 app.ui.selectedTab = 1 - app.ui.selectedTab;
                 app.ui.activePage = app.ui.selectedTab;
@@ -1092,25 +1348,21 @@ void handleButtonUp(AppContext& app, uint8_t btn) {
     }
 }
 
-// Проверка, является ли текущий выбранный элемент текстовым селектором (где автоповтор запрещен)
+// Запрет автопролистывания на окошках-селекторах (SRC, DIST, ALGO, RATCH, FLT MODE)
 bool isCurrentControlDiscreteSelector(const AppContext& app) {
     if (app.ui.focus == FocusZone::REVERB_KNOBS) {
-        return app.ui.selectedRevKnob == 3; // FLT MODE
+        return app.ui.selectedRevKnob == 3;
     }
-    if (app.ui.focus == FocusZone::SYNTH_KNOBS) {
-        if (app.ui.activePage == 0) {
-            return (app.ui.selectedKnob == 0 || app.ui.selectedKnob == 4); // SRC, DIST
-        } else {
-            return (app.ui.selectedKnob == 1 || app.ui.selectedKnob == 2); // ALGO, RATCHET
-        }
+    if (app.ui.activePage == 0 && app.ui.focus == FocusZone::SYNTH_KNOBS) {
+        int i = app.ui.selectedKnob;
+        return (i == 0 || i == 4 || i == 9 || i == 10);
     }
     return false;
 }
 
 void updateContinuousKnobTurn(AppContext& app) {
-    if (app.ui.menuOpen || app.btnSelect) return;
+    if (app.ui.menuOpen || app.btnSelect || app.ui.activePage == 1) return;
 
-    // В окошках-селекторах (SRC, DIST, ALGO, RATCHET, FLT MODE) быстрого пролистывания нет
     if (isCurrentControlDiscreteSelector(app)) {
         app.knobHoldFrames = 0;
         return;
@@ -1140,9 +1392,6 @@ void updateContinuousKnobTurn(AppContext& app) {
     SDL_UnlockAudio();
 }
 
-// Комфортное перемещение при удержании крестовины:
-// - с зажатым Select: Up/Down плавно меняет BPM, Left/Right плавно меняет SWING (с ускорением)
-// - без Select: плавный перебор шагов в секвенсоре
 void updateContinuousDpadNav(AppContext& app) {
     if (app.ui.menuOpen || app.btnA || app.btnB) {
         app.navHoldFrames = 0;
@@ -1152,7 +1401,7 @@ void updateContinuousDpadNav(AppContext& app) {
     int dx = app.hatLeft ? -1 : (app.hatRight ? 1 : 0);
     int dy = app.hatUp   ? -1 : (app.hatDown  ? 1 : 0);
 
-    // --- Режим Select + D-Pad (BPM и SWING с двухступенчатым ускорением) ---
+    // Select + D-Pad: Up/Down = BPM, Left/Right = SWING (с двухступенчатым ускорением)
     if (app.btnSelect) {
         if (dx == 0 && dy == 0) {
             app.navHoldFrames = 0;
@@ -1160,12 +1409,10 @@ void updateContinuousDpadNav(AppContext& app) {
         }
 
         ++app.navHoldFrames;
-        // Пауза 15 кадров (~250 мс) после первого клика, затем шаг каждые 3 кадра (~20 раз/сек)
         if (app.navHoldFrames < 15 || ((app.navHoldFrames - 15) % 3) != 0) {
             return;
         }
 
-        // После ~0.8 сек удержания (50 кадров) включаем быструю перемотку
         bool turbo = (app.navHoldFrames >= 50);
         char msg[48];
 
@@ -1184,7 +1431,6 @@ void updateContinuousDpadNav(AppContext& app) {
         return;
     }
 
-    // --- Обычный режим: плавное перемещение по шагам секвенсора ---
     if (dx == 0 || app.ui.focus != FocusZone::SEQUENCER) {
         app.navHoldFrames = 0;
         return;
@@ -1196,8 +1442,8 @@ void updateContinuousDpadNav(AppContext& app) {
     }
 }
 
-
 } // namespace nb
+
 // ============================================================================
 // ТОЧКА ВХОДА (MAIN LOOP 60 FPS ДЛЯ ANBERNIC RG35XX PLUS)
 // ============================================================================
@@ -1284,14 +1530,13 @@ int main(int argc, char* argv[]) {
                     break;
                 }
 
-
                 case SDL_KEYDOWN:
                     switch (ev.key.keysym.sym) {
                         case SDLK_ESCAPE: app.running = false; break;
-                        case SDLK_UP:     nb::handleDirectionInput(app, 0, -1); break;
-                        case SDLK_DOWN:   nb::handleDirectionInput(app, 0, 1); break;
-                        case SDLK_LEFT:   app.hatLeft = true; nb::handleDirectionInput(app, -1, 0); break;
-                        case SDLK_RIGHT:  app.hatRight = true; nb::handleDirectionInput(app, 1, 0); break;
+                        case SDLK_UP:     app.hatUp = true; app.navHoldFrames = 0; nb::handleDirectionInput(app, 0, -1); break;
+                        case SDLK_DOWN:   app.hatDown = true; app.navHoldFrames = 0; nb::handleDirectionInput(app, 0, 1); break;
+                        case SDLK_LEFT:   app.hatLeft = true; app.navHoldFrames = 0; nb::handleDirectionInput(app, -1, 0); break;
+                        case SDLK_RIGHT:  app.hatRight = true; app.navHoldFrames = 0; nb::handleDirectionInput(app, 1, 0); break;
                         case SDLK_z:      nb::handleButtonDown(app, nb::JOY_A); break;
                         case SDLK_x:      nb::handleButtonDown(app, nb::JOY_B); break;
                         case SDLK_a:      nb::handleButtonDown(app, nb::JOY_Y); break;
@@ -1310,6 +1555,8 @@ int main(int argc, char* argv[]) {
 
                 case SDL_KEYUP:
                     switch (ev.key.keysym.sym) {
+                        case SDLK_UP:     app.hatUp = false; break;
+                        case SDLK_DOWN:   app.hatDown = false; break;
                         case SDLK_LEFT:   app.hatLeft = false; break;
                         case SDLK_RIGHT:  app.hatRight = false; break;
                         case SDLK_z:      nb::handleButtonUp(app, nb::JOY_A); break;
@@ -1330,8 +1577,8 @@ int main(int argc, char* argv[]) {
         }
 
         nb::updateContinuousKnobTurn(app);
-		nb::updateContinuousDpadNav(app);
-		
+        nb::updateContinuousDpadNav(app);
+
         if (frameStart - lastCpuTick >= 500) {
             app.ui.cpuLoad = app.cpuMon.update();
             lastCpuTick = frameStart;
