@@ -27,6 +27,7 @@ struct UiState {
 
     // Состояние ячеек памяти паттернов M01..M16
     int selectedSlot      = 0;                    // Курсор на сетке M01..M16
+	int activeSlot        = 0;                    // Выбранный по [A] слот для COPY/PASTE/NEW/CLEAR/REPS
     int playingSlot       = 0;                    // Ячейка, которая играет сейчас (оранжевый контур)
     int barInSlot         = 1;                    // Текущий проход повтора (1..repeats)
     int clipboardSlot     = -1;                   // -1 = буфер обмена пуст, 0..15 = скопированная ячейка
@@ -715,7 +716,7 @@ private:
                 bool isPlaying  = (ui.playingSlot == i);
                 bool isSelected = (gridFocused && ui.selectedSlot == i);
 
-                fillRect(sx, sy, cellW, cellH, slot.used ? th.grid : th.panelDark);
+                fillRect(sx, sy, cellW, cellH, slot.used ? 0xFF22252C : th.panelDark);
 
                 if (isSelected && isPlaying) {
                     drawRect(sx, sy, cellW, cellH, th.textMain);
@@ -747,17 +748,22 @@ private:
                 if (slot.used) {
                     float ratio = 0.35f;
                     if (isPlaying) {
-                        ratio = preset.loopPlay
-                            ? 1.0f
-                            : (static_cast<float>(ui.barInSlot) / static_cast<float>(std::max(1, slot.repeats)));
+                        float stepFrac = static_cast<float>(seq.getCurrentStep(0) + 1) / static_cast<float>(MAX_STEPS);
+                        if (preset.loopPlay) {
+                            ratio = stepFrac;
+                        } else {
+                            ratio = (static_cast<float>(ui.barInSlot - 1) + stepFrac) /
+                                    static_cast<float>(std::max(1, slot.repeats));
+                        }
                     }
                     int fillW = std::max(4, static_cast<int>(clampf(ratio, 0.0f, 1.0f) * static_cast<float>(barW)));
                     fillRect(sx + 8, barY, fillW, 4, isPlaying ? th.accentOrange : th.borderLight);
                 }
+
             }
 
             // Нижний ряд из 6 визуальных кнопок: 6*95 + 5*6 = 600 px (x: 20..620)
-            const PatternSlot& curSlot = preset.slots[ui.selectedSlot];
+            const PatternSlot& curSlot = preset.slots[ui.activeSlot];
             char pasteLabel[16];
             if (ui.clipboardSlot >= 0) {
                 std::snprintf(pasteLabel, sizeof(pasteLabel), "PASTE M%02d", ui.clipboardSlot + 1);
@@ -767,7 +773,8 @@ private:
             char repsLabel[16];
             std::snprintf(repsLabel, sizeof(repsLabel), "REPS:x%d", curSlot.repeats);
             const char* loopLabel = preset.loopPlay ? "LOOP:ON" : "LOOP:OFF";
-            const char* clrLabel  = (ui.clearConfirmSlot == ui.selectedSlot) ? "CONF CLR" : "CLEAR";
+            const char* clrLabel  = (ui.clearConfirmSlot == ui.activeSlot) ? "CONF CLR" : "CLEAR";
+
 
             const char* btnLabels[6] = {
                 "COPY",
@@ -784,7 +791,7 @@ private:
                 int bx = startX + b * (btnW + btnGap);
                 int by = 422;
                 bool bSel = (actionsFocused && ui.selectedAction == b);
-                bool isWarn = (b == 3 && ui.clearConfirmSlot == ui.selectedSlot);
+				bool isWarn = (b == 3 && ui.clearConfirmSlot == ui.activeSlot);
                 bool isLoopOn = (b == 5 && preset.loopPlay);
 
                 fillRect(bx, by, btnW, 22, th.panelDark);
