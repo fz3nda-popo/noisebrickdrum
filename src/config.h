@@ -9,36 +9,37 @@ namespace nb {
 // ============================================================================
 // АУДИО, ЭКРАН И СИСТЕМНЫЕ КОНСТАНТЫ (Anbernic RG35XX Plus / Allwinner H700)
 // ============================================================================
-constexpr int SCREEN_WIDTH       = 640;
-constexpr int SCREEN_HEIGHT      = 480;
-constexpr int SCREEN_BPP         = 32;
-constexpr int TARGET_FPS         = 60;
-constexpr int FRAME_DELAY_MS     = 1000 / TARGET_FPS;
+constexpr int SCREEN_WIDTH        = 640;
+constexpr int SCREEN_HEIGHT       = 480;
+constexpr int SCREEN_BPP          = 32;
+constexpr int TARGET_FPS          = 60;
+constexpr int FRAME_DELAY_MS      = 1000 / TARGET_FPS;
 
-constexpr int SAMPLE_RATE        = 44100;
-constexpr int AUDIO_CHANNELS     = 2;
+constexpr int SAMPLE_RATE         = 44100;
+constexpr int AUDIO_CHANNELS      = 2;
 
 #ifdef TARGET_RG35XX_OG
-constexpr int AUDIO_BUFFER_SIZE  = 1024;
+constexpr int AUDIO_BUFFER_SIZE   = 1024;
 #else
-constexpr int AUDIO_BUFFER_SIZE  = 512;
+constexpr int AUDIO_BUFFER_SIZE   = 512;
 #endif
 
-constexpr int NUM_CHANNELS       = 4;
-constexpr int MAX_STEPS          = 16;
-constexpr int MAX_PRESETS        = 100;
+constexpr int NUM_CHANNELS        = 4;
+constexpr int MAX_STEPS           = 16;
+constexpr int NUM_PATTERN_SLOTS   = 16;
+constexpr int MAX_PRESETS         = 100;
 constexpr int NUM_FACTORY_PRESETS = 5;
-constexpr int SCOPE_SAMPLES      = 64;
+constexpr int SCOPE_SAMPLES       = 64;
 
 // Максимальная длина буфера Tape Reverse на один канал (350 мс при 44.1 kHz)
-constexpr int TAPE_REV_MAX_SAMPLES = (SAMPLE_RATE * 350) / 1000; // 15435 сэмплов
+constexpr int TAPE_REV_MAX_SAMPLES = (SAMPLE_RATE * 350) / 1000;
 
 // Ограничения темпа и свинга
-constexpr float MIN_BPM          = 40.0f;
-constexpr float MAX_BPM          = 260.0f;
-constexpr float DEFAULT_BPM      = 128.0f;
-constexpr float MIN_SWING        = 0.0f;
-constexpr float MAX_SWING        = 0.75f;
+constexpr float MIN_BPM           = 40.0f;
+constexpr float MAX_BPM           = 260.0f;
+constexpr float DEFAULT_BPM       = 128.0f;
+constexpr float MIN_SWING         = 0.0f;
+constexpr float MAX_SWING         = 0.75f;
 
 // Системные пути для Knulli / Linux
 constexpr const char* BACKLIGHT_PATH = "/sys/class/backlight/backlight/brightness";
@@ -88,48 +89,48 @@ enum JoyButton : uint8_t {
 // ПЕРЕЧИСЛЕНИЯ ПАРАМЕТРОВ СИНТЕЗА, ЭФФЕКТОВ И СЕКВЕНСОРА
 // ============================================================================
 enum class SynthSource : int {
-    FM_SUB = 0, // Кросс-модулированный синус с фазовым фидбэком
-    X_MOD,      // Перекрестная FM/AM модуляция с нелинейным сдвигом фазы
-    MTL_6,      // Банк из 6 некратных металлических осцилляторов с дрейфом
-    CHAOS,      // Логистический хаос-аттрактор x = r * x * (1 - x)
-    NOI_W,      // Белый шум с регулируемой плотностью импульсов (Geiger)
-    NOI_P,      // Розовый шум (3-полюсный фильтр) с резонансным всплеском
-    COMB,       // Импульс шума через линию задержки (Карплус-Стронг)
-    GRAN,       // Микро-гранулярный самоперезаписываемый буфер
+    FM_SUB = 0,
+    X_MOD,
+    MTL_6,
+    CHAOS,
+    NOI_W,
+    NOI_P,
+    COMB,
+    GRAN,
     COUNT
 };
 
 enum class DistMode : int {
-    SOFT = 0,   // Мягкая сатурация tanh
-    HARD,       // Асимметричный жесткий клиппинг
-    FOLD,       // Многокаскадный wavefolder sin(x * gain * 6)
-    BITS,       // Bitcrusher (квантование разрядности)
-    SRAT,       // Sample Rate Reducer (децимация частоты дискретизации)
-    RING,       // Кольцевой модулятор с внутренним несущим осциллятором
+    SOFT = 0,
+    HARD,
+    FOLD,
+    BITS,
+    SRAT,
+    RING,
     COUNT
 };
 
 enum class FilterMode : int {
-    LP = 0,     // Low-Pass 12dB/oct SVF
-    BP,         // Band-Pass 12dB/oct SVF
-    HP,         // High-Pass 12dB/oct SVF
+    LP = 0,
+    BP,
+    HP,
     COUNT
 };
 
 enum class RhythmAlgo : int {
-    MAN = 0,    // Ручной ввод шагов
-    EUCLID,     // Евклидово распределение ударов
-    CELL_30,    // 1D Клеточный автомат (Rule 30 / 90 / 110)
-    PERLIN,     // Генерация плотности и дробей по шуму Перлина
-    CHAOS,      // Полный стохастический хаос на лету
+    MAN = 0,
+    EUCLID,
+    CELL_30,
+    PERLIN,
+    CHAOS,
     COUNT
 };
 
 enum class StepProb : int {
-    PROB_100 = 0, // 100% срабатывание
-    PROB_75,      // 75% вероятность
-    PROB_50,      // 50% вероятность
-    PROB_MUTE,    // 0% (шаг временно заглушен)
+    PROB_100 = 0,
+    PROB_75,
+    PROB_50,
+    PROB_MUTE,
     COUNT
 };
 
@@ -142,12 +143,13 @@ enum class RatchetMode : int {
     COUNT
 };
 
-// 4 яруса сквозной 2D-навигации крестовиной
+// Ярусы сквозной 2D-навигации крестовиной
 enum class FocusZone : int {
-    REVERB_KNOBS = 0, // Ярус 1: 4 крутилки мастер-реверберации
-    SEQUENCER    = 1, // Ярус 2: 16 шагов секвенсора
-    PAGE_TABS    = 2, // Ярус 3: 2 визуальные кнопки-вкладки страниц крутилок
-    SYNTH_KNOBS  = 3  // Ярус 4: 8 крутилок настроек инструмента (2 ряда x 4)
+    REVERB_KNOBS    = 0, // Ярус 1: 4 элемента мастер-реверберации
+    SEQUENCER       = 1, // Ярус 2: 16 шагов секвенсора
+    PAGE_TABS       = 2, // Ярус 3: 2 вкладки (16 Controls / Pattern Slots)
+    SYNTH_KNOBS     = 3, // Ярус 4: сетка 2x8 (вкладка 1) или сетка 4x4 ячеек M01..M16 (вкладка 2)
+    PATTERN_ACTIONS = 4  // Ярус 5 (на вкладке 2): COPY / PASTE / NEW / CLEAR / REPS / LOOP
 };
 
 constexpr const char* SOURCE_NAMES[static_cast<int>(SynthSource::COUNT)] = {
@@ -163,7 +165,7 @@ constexpr const char* FILTER_NAMES[static_cast<int>(FilterMode::COUNT)] = {
 };
 
 constexpr const char* ALGO_NAMES[static_cast<int>(RhythmAlgo::COUNT)] = {
-    "MAN", "EUCLID", "CELL-30", "PERLIN", "CHAOS"
+    "MAN", "EUCLID", "CELL30", "PERLIN", "CHAOS"
 };
 
 constexpr const char* PROB_NAMES[static_cast<int>(StepProb::COUNT)] = {
@@ -187,28 +189,27 @@ constexpr const char* FACTORY_PRESET_NAMES[NUM_FACTORY_PRESETS] = {
 };
 
 // ============================================================================
-// ПАЛИТРЫ ИНТЕРФЕЙСА (В СООТВЕТСТВИИ СО СКРИНШОТАМИ NOISEBRICK)
+// ПАЛИТРЫ ИНТЕРФЕЙСА
 // ============================================================================
 struct ThemePalette {
     const char* name;
-    uint32_t bg;            // Матово-черный основной фон (#0E0F11)
-    uint32_t panel;         // Темно-графитовый фон панелей (#16181C)
-    uint32_t panelDark;     // Углубленные ячейки / темные активные кнопки (#0B0C0E)
-    uint32_t grid;          // Нейтральные серые рамки и разделители (#383C45)
-    uint32_t borderLight;   // Светло-серые контуры (#585E6B)
-    uint32_t textMain;      // Чистый светлый текст (#EAECEF)
-    uint32_t textDim;       // Приглушенный серый текст (#7E8490)
-    uint32_t accentOrange;  // Фирменный оранжевый (#FF6B2B)
-    uint32_t accentAmber;   // Теплый янтарный для неактивных дуг (#D97736)
-    uint32_t mintBg;        // Темно-мятная подложка уведомлений (#12241D)
-    uint32_t mintAccent;    // Фирменный мятно-зеленый (#68C296)
-    uint32_t recActive;     // Индикатор записи WAV (#E53935)
+    uint32_t bg;
+    uint32_t panel;
+    uint32_t panelDark;
+    uint32_t grid;
+    uint32_t borderLight;
+    uint32_t textMain;
+    uint32_t textDim;
+    uint32_t accentOrange;
+    uint32_t accentAmber;
+    uint32_t mintBg;
+    uint32_t mintAccent;
+    uint32_t recActive;
 };
 
 constexpr int NUM_THEMES = 2;
 
 constexpr ThemePalette THEMES[NUM_THEMES] = {
-    // 0: ORION N5 (Точная палитра со скриншотов: глубокий черный + серые линии + оранжевый + мята)
     {
         "ORION N5",
         0xFF0E0F11, // bg
@@ -224,21 +225,20 @@ constexpr ThemePalette THEMES[NUM_THEMES] = {
         0xFF68C296, // mintAccent
         0xFFE53935  // recActive
     },
-    // 1: MONO CHARCOAL (Контрастный монохром с оранжевым и мятным индикаторами)
     {
         "MONO CHARCOAL",
-        0xFF0A0B0C, // bg
-        0xFF131417, // panel
-        0xFF070809, // panelDark
-        0xFF32353C, // grid
-        0xFF50545E, // borderLight
-        0xFFF2F2F2, // textMain
-        0xFF757982, // textDim
-        0xFFFF7A3D, // accentOrange
-        0xFF9EA3AD, // accentAmber
-        0xFF10201A, // mintBg
-        0xFF74CCA0, // mintAccent
-        0xFFFF4444  // recActive
+        0xFF0A0B0C,
+        0xFF131417,
+        0xFF070809,
+        0xFF32353C,
+        0xFF50545E,
+        0xFFF2F2F2,
+        0xFF757982,
+        0xFFFF7A3D,
+        0xFF9EA3AD,
+        0xFF10201A,
+        0xFF74CCA0,
+        0xFFFF4444
     }
 };
 
@@ -254,26 +254,26 @@ struct ScaleDef {
 constexpr int NUM_SCALES = 6;
 
 constexpr ScaleDef SCALES[NUM_SCALES] = {
-    { "FREE",    12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } },
-    { "CHROM",   12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } },
-    { "PHRYG",    7, { 0, 1, 3, 5, 7, 8, 10, 0, 0, 0, 0, 0 } },
-    { "LOCRIAN",  7, { 0, 1, 3, 5, 6, 8, 10, 0, 0, 0, 0, 0 } },
-    { "MIN.PENT", 5, { 0, 3, 5, 7, 10, 0, 0, 0, 0, 0, 0, 0 } },
-    { "FIFTHS",   4, { 0, 7, 12, 19, 0, 0, 0, 0, 0, 0, 0, 0 } }
+    { "FREE",     12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } },
+    { "CHROM",    12, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } },
+    { "PHRYG",     7, { 0, 1, 3, 5, 7, 8, 10, 0, 0, 0, 0, 0 } },
+    { "LOCRIAN",   7, { 0, 1, 3, 5, 6, 8, 10, 0, 0, 0, 0, 0 } },
+    { "MIN.PENT",  5, { 0, 3, 5, 7, 10, 0, 0, 0, 0, 0, 0, 0 } },
+    { "FIFTHS",    4, { 0, 7, 12, 19, 0, 0, 0, 0, 0, 0, 0, 0 } }
 };
 
 // ============================================================================
-// СТРУКТУРЫ ДАННЫХ СЕКВЕНСОРА, КАНАЛОВ И ПРЕСЕТОВ
+// СТРУКТУРЫ ДАННЫХ СЕКВЕНСОРА, ЯЧЕЕК ПАМЯТИ И ПРЕСЕТОВ
 // ============================================================================
 struct StepPLock {
-    bool hasPitch    = false;
+    bool hasPitch     = false;
     float pitchOffset = 0.0f;
 
-    bool hasCutoff   = false;
-    float cutoff     = 0.5f;
+    bool hasCutoff    = false;
+    float cutoff      = 0.5f;
 
-    bool hasReverse  = false;
-    bool tapeReverse = false;
+    bool hasReverse   = false;
+    bool tapeReverse  = false;
 };
 
 struct StepData {
@@ -286,7 +286,7 @@ struct StepData {
 };
 
 struct ChannelParams {
-    // --- Page 0: SYNTH & DESTROY ---
+    // --- Верхний ряд (0..7): SYNTH & DESTROY ---
     SynthSource source   = SynthSource::FM_SUB;
     float pitch          = 48.0f;
     float shape          = 0.35f;
@@ -297,7 +297,7 @@ struct ChannelParams {
     float resonance      = 0.15f;
     FilterMode fltMode   = FilterMode::LP;
 
-    // --- Page 1: RHYTHM & SPACE ---
+    // --- Нижний ряд (8..15): RHYTHM & SPACE ---
     int length           = 16;
     RhythmAlgo algo      = RhythmAlgo::MAN;
     int euclidHits       = 4;
@@ -315,20 +315,29 @@ struct ChannelParams {
     std::array<StepData, MAX_STEPS> steps{};
 };
 
+struct PatternSlot {
+    bool used    = false;
+    int repeats  = 2; // 1..16 проходов в режиме трека (LOOP:OFF)
+    char tag[8]{ 'E', 'M', 'P', 'T', 'Y', '\0', '\0', '\0' };
+    std::array<ChannelParams, NUM_CHANNELS> channels{};
+};
+
 struct MasterReverbParams {
-    float mix            = 0.25f;
-    float size           = 0.65f;
-    float cutoff         = 0.60f;
-    float resonance      = 0.20f;
-    FilterMode fltMode   = FilterMode::HP;
+    float mix          = 0.25f;
+    float size         = 0.65f;
+    float cutoff       = 0.60f;
+    float resonance    = 0.20f;
+    FilterMode fltMode = FilterMode::HP;
 };
 
 struct DrumPreset {
-    bool isSaved         = false;
-    float bpm            = DEFAULT_BPM;
-    float swing          = 0.0f;
+    bool isSaved  = false;
+    bool loopPlay = true; // true = циклический луп активной ячейки, false = воспроизведение цепочки по Start
+    float bpm     = DEFAULT_BPM;
+    float swing   = 0.0f;
     MasterReverbParams reverb;
     std::array<ChannelParams, NUM_CHANNELS> channels;
+    std::array<PatternSlot, NUM_PATTERN_SLOTS> slots{};
 };
 
 } // namespace nb

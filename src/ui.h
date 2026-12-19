@@ -12,19 +12,28 @@
 namespace nb {
 
 // ============================================================================
-// СОСТОЯНИЕ ИНТЕРФЕЙСА, НАВИГАЦИИ И СИСТЕМНОГО МЕНЮ
+// СОСТОЯНИЕ ИНТЕРФЕЙСА, НАВИГАЦИИ, ЯЧЕЕК ПАТТЕРНОВ И СИСТЕМНОГО МЕНЮ
 // ============================================================================
 struct UiState {
     int activeChannel     = 0;                    // 0..3
-    int activePage        = 0;                    // 0 = SYNTH & DESTROY, 1 = RHYTHM & SPACE
+    int activePage        = 0;                    // 0 = ALL 16 CONTROLS, 1 = PATTERN SLOTS (16)
     FocusZone focus       = FocusZone::SEQUENCER; // Текущий ярус фокуса
     int selectedRevKnob   = 0;                    // 0..3 (ярус REVERB_KNOBS)
     int selectedStep      = 0;                    // 0..15 (ярус SEQUENCER)
     int selectedTab       = 0;                    // 0..1 (ярус PAGE_TABS)
-    int selectedKnob      = 0;                    // 0..7 (ярус SYNTH_KNOBS)
+    int selectedKnob      = 0;                    // 0..15 (ярус SYNTH_KNOBS: 2x8 или 4x4)
+    int selectedAction    = 0;                    // 0..5 (ярус PATTERN_ACTIONS)
     int themeIndex        = 0;                    // 0 = ORION N5, 1 = MONO CHARCOAL
 
-    // Управление пресетами P01..P100
+    // Состояние ячеек памяти паттернов M01..M16
+    int selectedSlot      = 0;                    // Курсор на сетке M01..M16
+    int playingSlot       = 0;                    // Ячейка, которая играет сейчас (оранжевый контур)
+    int barInSlot         = 1;                    // Текущий проход повтора (1..repeats)
+    int clipboardSlot     = -1;                   // -1 = буфер обмена пуст, 0..15 = скопированная ячейка
+    int clearConfirmSlot  = -1;                   // Индекс ячейки, ожидающей повторного нажатия для CLEAR
+    int clearConfirmTimer = 0;
+
+    // Управление банковскими пресетами P01..P100
     int presetIndex       = 0;
     int menuSlotCursor    = 0;
     std::array<bool, MAX_PRESETS> slotHasFile{};
@@ -146,27 +155,16 @@ public:
         pitch_ = pitchPixels;
         const ThemePalette& th = THEMES[ui.themeIndex % NUM_THEMES];
 
-        // 1. Матово-черный основной фон (#0E0F11)
         fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, th.bg);
-
-        // 2. Верхняя панель (y: 0..34)
         renderTopBar(preset, ui, th);
-
-        // 3. Ярус 1: Вкладки каналов и блок реверберации (y: 38..106)
         renderChannelsAndReverbBar(preset, engine, ui, th);
-
-        // 4. Ярус 2: 4 обзорных трека + сетка 16 шагов секвенсора (y: 111..208)
         renderSequencerZone(preset, seq, ui, th);
+        renderLowerZone(preset, ui, th);
 
-        // 5. Ярусы 3 и 4: Визуальные вкладки страниц + селекторы и компактные крутилки (y: 213..452)
-        renderKnobsZone(preset, ui, th);
-
-        // 6. Модальное окно основного меню (если открыто)
         if (ui.menuOpen) {
             renderMenuModal(preset, ui, th);
         }
 
-        // 7. Футер по центру + мятные всплывающие уведомления (y: 456..479)
         renderFooter(seq, ui, th);
 
 #ifdef TARGET_RG35XX_OG
@@ -249,9 +247,8 @@ private:
         }
     }
 
-    // Компактная дуговая крутилка (фон не меняется, при выделении — белая обводка и белый текст)
     void drawKnob(int cx, int cy, int radius,
-                  int boxHalfW, int boxTopPad, int boxBotPad,
+                  int boxW, int boxH,
                   const char* label,
                   const char* valueStr,
                   float normVal,
@@ -260,23 +257,16 @@ private:
                   const ThemePalette& th) {
         normVal = clampf(normVal, 0.0f, 1.0f);
 
-        int bx = cx - boxHalfW;
-        int by = cy - radius - boxTopPad;
-        int bw = boxHalfW * 2;
-        int bh = radius * 2 + boxTopPad + boxBotPad;
-
         if (selected) {
-            drawRect(bx, by, bw, bh, th.textMain);
+            drawRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH, th.textMain);
         }
 
         constexpr float startDeg = 135.0f;
         constexpr float spanDeg  = 270.0f;
         constexpr float endDeg   = startDeg + spanDeg;
 
-        // Фоновая трек-дуга
         drawBgArc(cx, cy, radius, 3, startDeg, endDeg, th.grid);
 
-        // Активная дуга (оранжевая)
         float valDeg = startDeg + normVal * spanDeg;
         uint32_t arcCol = selected ? th.accentOrange : th.accentAmber;
         if (bipolar) {
@@ -290,47 +280,35 @@ private:
             drawBgArc(cx, cy, radius, 3, startDeg, valDeg, arcCol);
         }
 
-        // Указатель от центра к ободу
         float rad = valDeg * (PI_F / 180.0f);
         int tipX = cx + static_cast<int>(std::round(std::cos(rad) * static_cast<float>(radius - 4)));
         int tipY = cy + static_cast<int>(std::round(std::sin(rad) * static_cast<float>(radius - 4)));
         drawLine(cx, cy, tipX, tipY, selected ? th.textMain : th.accentOrange);
 
-        // Заголовок сверху и значение снизу
         drawTextCentered(cx, cy - radius - 14, label, 1, selected ? th.textMain : th.textDim);
         drawTextCentered(cx, cy + radius + 7, valueStr, 1, selected ? th.textMain : th.textDim);
     }
 
-    // Окошко-селектор дискретных значений в стиле VOIDMATH (как SOURCE / CHORD / FLT_TYP)
     void drawSelectorBox(int cx, int cy, int radius,
-                         int boxHalfW, int boxTopPad, int boxBotPad,
+                         int boxW, int boxH,
                          int innerW, int innerH,
                          const char* label,
                          const char* valueStr,
                          const char* subHint,
                          bool selected,
                          const ThemePalette& th) {
-        int bx = cx - boxHalfW;
-        int by = cy - radius - boxTopPad;
-        int bw = boxHalfW * 2;
-        int bh = radius * 2 + boxTopPad + boxBotPad;
-
-        // Внешняя белая обводка при выделении курсором (без смены фона ячейки)
         if (selected) {
-            drawRect(bx, by, bw, bh, th.textMain);
+            drawRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH, th.textMain);
         }
 
-        // Заголовок сверху
         drawTextCentered(cx, cy - radius - 14, label, 1, selected ? th.textMain : th.textDim);
 
-        // Внутренний прямоугольник селектора с оранжевым текстом по центру
         int ix = cx - innerW / 2;
         int iy = cy - innerH / 2;
         fillRect(ix, iy, innerW, innerH, th.panelDark);
         drawRect(ix, iy, innerW, innerH, selected ? th.borderLight : th.grid);
         drawTextCentered(cx, iy + (innerH - 7) / 2, valueStr, 1, th.accentOrange);
 
-        // Подсказка снизу (L1 / R1)
         drawTextCentered(cx, cy + radius + 7, subHint, 1, selected ? th.textMain : th.textDim);
     }
 
@@ -380,16 +358,17 @@ private:
         drawText(8, 7, "NOISEBRICK", 1, th.textMain);
         drawText(8, 19, "DRUM 4CH", 1, th.textDim);
 
+        // Текущая играющая ячейка M01..M16 и режим LOOP / счетчик повторов
+        const PatternSlot& pSlot = preset.slots[ui.playingSlot];
         char pBuf[24];
-        bool saved = ui.slotHasFile[ui.presetIndex];
-        if (!saved && ui.presetIndex < NUM_FACTORY_PRESETS) {
-            std::snprintf(pBuf, sizeof(pBuf), "P%02d:%s", ui.presetIndex + 1, FACTORY_PRESET_NAMES[ui.presetIndex]);
+        if (preset.loopPlay) {
+            std::snprintf(pBuf, sizeof(pBuf), "M%02d LOOP", ui.playingSlot + 1);
         } else {
-            std::snprintf(pBuf, sizeof(pBuf), "P%02d%c", ui.presetIndex + 1, saved ? '*' : ' ');
+            std::snprintf(pBuf, sizeof(pBuf), "M%02d %d/%d", ui.playingSlot + 1, ui.barInSlot, pSlot.repeats);
         }
         fillRect(76, 6, 74, 22, th.panelDark);
-        drawRect(76, 6, 74, 22, th.grid);
-        drawTextCentered(113, 13, pBuf, 1, saved ? th.mintAccent : th.accentOrange);
+        drawRect(76, 6, 74, 22, preset.loopPlay ? th.mintAccent : th.accentOrange);
+        drawTextCentered(113, 13, pBuf, 1, preset.loopPlay ? th.mintAccent : th.accentOrange);
 
         if (ui.isRecording) {
             fillRect(156, 6, 36, 22, th.panelDark);
@@ -482,7 +461,6 @@ private:
             }
         }
 
-        // Справа: Ярус 1 — Блок реверберации (3 компактных крутилки + 1 окошко-селектор FLT MODE)
         constexpr int revX = 362;
         constexpr int revY = 39;
         constexpr int revW = 272;
@@ -499,10 +477,10 @@ private:
         std::snprintf(vFlt, sizeof(vFlt), "%d%%", static_cast<int>(std::round(rv.cutoff * 100.0f)));
 
         constexpr int rCols[4] = { revX + 35, revX + 102, revX + 169, revX + 236 };
-        drawKnob(rCols[0], revY + 34, 13, 30, 17, 17, "REV MIX",  vMix,  rv.mix,    false, revFocused && ui.selectedRevKnob == 0, th);
-        drawKnob(rCols[1], revY + 34, 13, 30, 17, 17, "REV SIZE", vSize, rv.size,   false, revFocused && ui.selectedRevKnob == 1, th);
-        drawKnob(rCols[2], revY + 34, 13, 30, 17, 17, "REV FLT",  vFlt,  rv.cutoff, false, revFocused && ui.selectedRevKnob == 2, th);
-        drawSelectorBox(rCols[3], revY + 34, 13, 30, 17, 17, 46, 18, "FLT MODE",
+        drawKnob(rCols[0], revY + 34, 13, 62, 58, "REV MIX",  vMix,  rv.mix,    false, revFocused && ui.selectedRevKnob == 0, th);
+        drawKnob(rCols[1], revY + 34, 13, 62, 58, "REV SIZE", vSize, rv.size,   false, revFocused && ui.selectedRevKnob == 1, th);
+        drawKnob(rCols[2], revY + 34, 13, 62, 58, "REV FLT",  vFlt,  rv.cutoff, false, revFocused && ui.selectedRevKnob == 2, th);
+        drawSelectorBox(rCols[3], revY + 34, 13, 62, 58, 48, 18, "FLT MODE",
                         FILTER_NAMES[static_cast<int>(rv.fltMode)], "L1/R1",
                         revFocused && ui.selectedRevKnob == 3, th);
     }
@@ -528,7 +506,6 @@ private:
         constexpr int stripW = 612;
         constexpr int cellStepW = stripW / MAX_STEPS;
 
-        // Верхняя часть: 4 обзорные полоски полиметрии
         for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
             int sy = 115 + ch * 7;
             const ChannelParams& cp = preset.channels[ch];
@@ -548,9 +525,6 @@ private:
             }
         }
 
-        // Нижняя часть: 16 шагов активного канала
-        // Обычная нота — серый (th.grid), акцентная — светло-серый (th.borderLight)
-        // Невыделенные ноты имеют одинаковую серую обводку (th.grid), выделенная курсором — белая обводка (th.textMain)
         const ChannelParams& curCh = preset.channels[ui.activeChannel];
         int playHead = seq.getCurrentStep(ui.activeChannel);
 
@@ -575,27 +549,22 @@ private:
             }
             fillRect(bx, by, bw, bh, cellBg);
 
-            // Полоска бегущей головки воспроизведения сверху
             if (isPlayingNow && inRange) {
                 fillRect(bx + 1, by + 1, bw - 2, 3, th.mintAccent);
             }
 
-            // Одинаковая серая обводка у всех невыделенных нот, белая обводка у курсора
             uint32_t borderCol = (isCursor && seqFocused) ? th.textMain : th.grid;
             drawRect(bx, by, bw, bh, borderCol);
 
-            // Контрастный цвет шрифта на простой и акцентной ноте
             uint32_t textCol = th.textDim;
             if (inRange && st.active) {
                 textCol = st.accent ? th.bg : th.textMain;
             }
 
-            // Номер шага
             char numBuf[4];
             std::snprintf(numBuf, sizeof(numBuf), "%02d", s + 1);
             drawText(bx + 4, by + 7, numBuf, 1, textCol);
 
-            // Вероятность
             if (st.active && inRange) {
                 const char* pShort = "100";
                 if (st.prob == StepProb::PROB_75) pShort = "75%";
@@ -604,19 +573,16 @@ private:
                 drawText(bx + 4, by + 19, pShort, 1, textCol);
             }
 
-            // Маркер реверса "R"
             if (st.tapeReverse || (st.plock.hasReverse && st.plock.tapeReverse)) {
                 fillRect(bx + 4, by + 31, 11, 10, th.panelDark);
                 drawRect(bx + 4, by + 31, 11, 10, th.mintAccent);
                 drawText(bx + 7, by + 32, "R", 1, th.mintAccent);
             }
 
-            // Маркер ратчета
             if (st.ratchet != RatchetMode::R_X1) {
                 drawText(bx + 18, by + 32, RATCHET_NAMES[static_cast<int>(st.ratchet)], 1, textCol);
             }
 
-            // Маркер P-Lock "P"
             if (st.plock.hasPitch || st.plock.hasCutoff || st.plock.hasReverse) {
                 fillRect(bx + bw - 13, by + bh - 13, 10, 10, th.panelDark);
                 drawRect(bx + bw - 13, by + bh - 13, 10, 10, th.mintAccent);
@@ -626,29 +592,29 @@ private:
     }
 
     // ------------------------------------------------------------------------
-    // 4. ЯРУСЫ 3 И 4: ВИЗУАЛЬНЫЕ ВКЛАДКИ + СЕЛЕКТОРЫ И КОМПАКТНЫЕ КРУТИЛКИ
+    // 4. НИЖНЕЕ ОКНО (y: 213..452): ВКЛАДКА 1 (2x8) / ВКЛАДКА 2 (4x4 + 6 КНОПОК)
     // ------------------------------------------------------------------------
-    void renderKnobsZone(const DrumPreset& preset, const UiState& ui, const ThemePalette& th) {
+    void renderLowerZone(const DrumPreset& preset, const UiState& ui, const ThemePalette& th) {
         constexpr int zoneX = 6;
         constexpr int zoneY = 213;
         constexpr int zoneW = 628;
         constexpr int zoneH = 239;
 
-        bool tabsFocused  = (ui.focus == FocusZone::PAGE_TABS);
-        bool knobsFocused = (ui.focus == FocusZone::SYNTH_KNOBS);
+        bool tabsFocused    = (ui.focus == FocusZone::PAGE_TABS);
+        bool gridFocused    = (ui.focus == FocusZone::SYNTH_KNOBS);
+        bool actionsFocused = (ui.focus == FocusZone::PATTERN_ACTIONS);
         const ChannelParams& cp = preset.channels[ui.activeChannel];
 
         fillRect(zoneX, zoneY, zoneW, zoneH, th.panel);
-        drawRect(zoneX, zoneY, zoneW, zoneH, (tabsFocused || knobsFocused) ? th.borderLight : th.grid);
+        drawRect(zoneX, zoneY, zoneW, zoneH, (tabsFocused || gridFocused || actionsFocused) ? th.borderLight : th.grid);
 
-        // --- Ярус 3: Две визуальные кнопки-вкладки над настройками инструмента ---
         constexpr int tabY = 218;
         constexpr int tabH = 20;
         constexpr int tabW = 240;
 
         const char* tabLabels[2] = {
-            "1. SYNTH & DESTROY",
-            "2. RHYTHM & SPACE"
+            "1. ALL 16 CONTROLS",
+            "2. PATTERN SLOTS (16)"
         };
 
         for (int t = 0; t < 2; ++t) {
@@ -666,51 +632,51 @@ private:
             drawTextCentered(tx + tabW / 2, tabY + 6, tabLabels[t], 1, isCurrentPage ? th.accentOrange : th.textDim);
         }
 
-        char scBuf[32];
-        std::snprintf(scBuf, sizeof(scBuf), "SCALE:%s", SCALES[cp.scaleIndex % NUM_SCALES].name);
-        drawText(518, 224, scBuf, 1, th.textDim);
+        char infoBuf[32];
+        if (ui.clipboardSlot >= 0) {
+            std::snprintf(infoBuf, sizeof(infoBuf), "CLIP:M%02d", ui.clipboardSlot + 1);
+            drawText(524, 224, infoBuf, 1, th.mintAccent);
+        } else {
+            std::snprintf(infoBuf, sizeof(infoBuf), "SCALE:%s", SCALES[cp.scaleIndex % NUM_SCALES].name);
+            drawText(518, 224, infoBuf, 1, th.textDim);
+        }
 
         fillRect(zoneX + 1, 242, zoneW - 2, 1, th.grid);
 
-        // --- Ярус 4: 2 ряда по 4 элемента с ровными отступами (крутилки уменьшены на 30% -> R = 19) ---
-        constexpr int colX[4]   = { 92, 244, 396, 548 };
-        constexpr int rowY[2]   = { 296, 400 };
-        constexpr int knobR     = 19; // Уменьшенный на ~30% радиус (было 27)
-        constexpr int boxHalfW  = 58;
-        constexpr int boxTopPad = 21;
-        constexpr int boxBotPad = 21;
-        constexpr int selInnerW = 72;
-        constexpr int selInnerH = 22;
-
         if (ui.activePage == 0) {
-            char vPitch[16], vShape[16], vDecay[16], vDrive[16], vCut[16], vRes[16];
-            std::snprintf(vPitch, sizeof(vPitch), "%.1f", cp.pitch);
+            // === ВКЛАДКА 1: 2 СИММЕТРИЧНЫХ РЯДА ПО 8 ЭЛЕМЕНТОВ (БЕЗ ЗАГОЛОВКОВ НАД РЯДАМИ) ===
+            // 17 + 78 + 19 + 78 + 17 = 209 px ровно до пикселя (y: 243..452)
+            constexpr int colStart = 54;
+            constexpr int colStep  = 76;
+            constexpr int rowCY[2] = { 299, 396 };
+            constexpr int knobR    = 13;
+            constexpr int boxW     = 72;
+            constexpr int boxH     = 78;
+            constexpr int selW     = 50;
+            constexpr int selH     = 18;
+
+            char vPitch[12], vShape[12], vDecay[12], vDrive[12], vCut[12], vRes[12];
+            std::snprintf(vPitch, sizeof(vPitch), "%.0f", cp.pitch);
             std::snprintf(vShape, sizeof(vShape), "%+d%%", static_cast<int>(std::round(cp.shape * 100.0f)));
             std::snprintf(vDecay, sizeof(vDecay), "%d%%", static_cast<int>(std::round(cp.decay * 100.0f)));
             std::snprintf(vDrive, sizeof(vDrive), "%d%%", static_cast<int>(std::round(cp.drive * 100.0f)));
             std::snprintf(vCut,   sizeof(vCut),   "%d%%", static_cast<int>(std::round(cp.cutoff * 100.0f)));
-            std::snprintf(vRes,   sizeof(vRes),   "%s %d%%", FILTER_NAMES[static_cast<int>(cp.fltMode)], static_cast<int>(std::round(cp.resonance * 100.0f)));
+            std::snprintf(vRes,   sizeof(vRes),   "%s%d", FILTER_NAMES[static_cast<int>(cp.fltMode)], static_cast<int>(std::round(cp.resonance * 100.0f)));
 
             float nPitch = (cp.pitch - 12.0f) / (96.0f - 12.0f);
             float nShape = (cp.shape + 1.0f) * 0.5f;
 
-            // Ряд 1: [SRC selector]  (PITCH)  (SHAPE)  (DECAY)
-            drawSelectorBox(colX[0], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, selInnerW, selInnerH,
-                            "SRC", SOURCE_NAMES[static_cast<int>(cp.source)], "L1 / R1",
-                            knobsFocused && ui.selectedKnob == 0, th);
-            drawKnob(colX[1], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, "PITCH",   vPitch, nPitch, false, knobsFocused && ui.selectedKnob == 1, th);
-            drawKnob(colX[2], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, "SHAPE",   vShape, nShape, true,  knobsFocused && ui.selectedKnob == 2, th);
-            drawKnob(colX[3], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, "DECAY",   vDecay, cp.decay, false, knobsFocused && ui.selectedKnob == 3, th);
+            // Ряд 0 (индексы 0..7)
+            drawSelectorBox(colStart + 0 * colStep, rowCY[0], knobR, boxW, boxH, selW, selH, "SRC",   SOURCE_NAMES[static_cast<int>(cp.source)], "L1/R1", gridFocused && ui.selectedKnob == 0, th);
+            drawKnob(       colStart + 1 * colStep, rowCY[0], knobR, boxW, boxH,             "PITCH", vPitch, nPitch, false, gridFocused && ui.selectedKnob == 1, th);
+            drawKnob(       colStart + 2 * colStep, rowCY[0], knobR, boxW, boxH,             "SHAPE", vShape, nShape, true,  gridFocused && ui.selectedKnob == 2, th);
+            drawKnob(       colStart + 3 * colStep, rowCY[0], knobR, boxW, boxH,             "DECAY", vDecay, cp.decay, false, gridFocused && ui.selectedKnob == 3, th);
+            drawSelectorBox(colStart + 4 * colStep, rowCY[0], knobR, boxW, boxH, selW, selH, "DIST",  DIST_NAMES[static_cast<int>(cp.distMode)], "L1/R1", gridFocused && ui.selectedKnob == 4, th);
+            drawKnob(       colStart + 5 * colStep, rowCY[0], knobR, boxW, boxH,             "DRIVE", vDrive, cp.drive, false, gridFocused && ui.selectedKnob == 5, th);
+            drawKnob(       colStart + 6 * colStep, rowCY[0], knobR, boxW, boxH,             "CUTOF", vCut,   cp.cutoff, false, gridFocused && ui.selectedKnob == 6, th);
+            drawKnob(       colStart + 7 * colStep, rowCY[0], knobR, boxW, boxH,             "RES",   vRes,   cp.resonance, false, gridFocused && ui.selectedKnob == 7, th);
 
-            // Ряд 2: [DIST selector]  (DRIVE)  (CUTOFF)  (RES/FLT)
-            drawSelectorBox(colX[0], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, selInnerW, selInnerH,
-                            "DIST", DIST_NAMES[static_cast<int>(cp.distMode)], "L1 / R1",
-                            knobsFocused && ui.selectedKnob == 4, th);
-            drawKnob(colX[1], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, "DRIVE",   vDrive, cp.drive,     false, knobsFocused && ui.selectedKnob == 5, th);
-            drawKnob(colX[2], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, "CUTOFF",  vCut,   cp.cutoff,    false, knobsFocused && ui.selectedKnob == 6, th);
-            drawKnob(colX[3], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, "RES/FLT", vRes,   cp.resonance, false, knobsFocused && ui.selectedKnob == 7, th);
-        } else {
-            char vLen[16], vRevSt[16], vPerl[16], vRevSnd[16], vPan[16], vVol[16];
+            char vLen[12], vRevSt[12], vPerl[12], vRevSnd[12], vPan[12], vVol[12];
             std::snprintf(vLen,    sizeof(vLen),    "%d",   cp.length);
             std::snprintf(vRevSt,  sizeof(vRevSt),  "%d%%", static_cast<int>(std::round(cp.revStepProb * 100.0f)));
             std::snprintf(vPerl,   sizeof(vPerl),   "%d%%", static_cast<int>(std::round(cp.perlinAmt * 100.0f)));
@@ -721,21 +687,119 @@ private:
             float nLen = static_cast<float>(cp.length - 1) / static_cast<float>(MAX_STEPS - 1);
             float nPan = (cp.pan + 1.0f) * 0.5f;
 
-            // Ряд 1: (LEN)  [ALGO selector]  [RATCHET selector]  (REV.STEP)
-            drawKnob(colX[0], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, "LEN", vLen, nLen, false, knobsFocused && ui.selectedKnob == 0, th);
-            drawSelectorBox(colX[1], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, selInnerW, selInnerH,
-                            "ALGO", ALGO_NAMES[static_cast<int>(cp.algo)], "L1 / R1",
-                            knobsFocused && ui.selectedKnob == 1, th);
-            drawSelectorBox(colX[2], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, selInnerW, selInnerH,
-                            "RATCHET", RATCHET_NAMES[static_cast<int>(cp.ratchet)], "L1 / R1",
-                            knobsFocused && ui.selectedKnob == 2, th);
-            drawKnob(colX[3], rowY[0], knobR, boxHalfW, boxTopPad, boxBotPad, "REV.STEP", vRevSt, cp.revStepProb, false, knobsFocused && ui.selectedKnob == 3, th);
+            // Ряд 1 (индексы 8..15)
+            drawKnob(       colStart + 0 * colStep, rowCY[1], knobR, boxW, boxH,             "LEN",   vLen, nLen, false, gridFocused && ui.selectedKnob == 8, th);
+            drawSelectorBox(colStart + 1 * colStep, rowCY[1], knobR, boxW, boxH, selW, selH, "ALGO",  ALGO_NAMES[static_cast<int>(cp.algo)], "L1/R1", gridFocused && ui.selectedKnob == 9, th);
+            drawSelectorBox(colStart + 2 * colStep, rowCY[1], knobR, boxW, boxH, selW, selH, "RATCH", RATCHET_NAMES[static_cast<int>(cp.ratchet)], "L1/R1", gridFocused && ui.selectedKnob == 10, th);
+            drawKnob(       colStart + 3 * colStep, rowCY[1], knobR, boxW, boxH,             "REV.S", vRevSt, cp.revStepProb, false, gridFocused && ui.selectedKnob == 11, th);
+            drawKnob(       colStart + 4 * colStep, rowCY[1], knobR, boxW, boxH,             "PERLN", vPerl,  cp.perlinAmt, false, gridFocused && ui.selectedKnob == 12, th);
+            drawKnob(       colStart + 5 * colStep, rowCY[1], knobR, boxW, boxH,             "R.SND", vRevSnd, cp.revSend, false, gridFocused && ui.selectedKnob == 13, th);
+            drawKnob(       colStart + 6 * colStep, rowCY[1], knobR, boxW, boxH,             "PAN",   vPan,   nPan, true, gridFocused && ui.selectedKnob == 14, th);
+            drawKnob(       colStart + 7 * colStep, rowCY[1], knobR, boxW, boxH,             "VOL",   vVol,   cp.volume, false, gridFocused && ui.selectedKnob == 15, th);
+        } else {
+            // === ВКЛАДКА 2: ЧЕТКАЯ СЕТКА 4x4 ЯЧЕЕК ПАМЯТИ ПАТТЕРНОВ M01..M16 ===
+            // Отступы по краям 14 px (x: 20..620), 4*144 + 3*8 = 600 px ровно до пикселя
+            constexpr int startX = 20;
+            constexpr int startY = 254;
+            constexpr int cellW  = 144;
+            constexpr int cellH  = 34;
+            constexpr int gap    = 8;
 
-            // Ряд 2: (PERLIN)  (REV SND)  (PAN)  (VOL)
-            drawKnob(colX[0], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, "PERLIN",  vPerl,   cp.perlinAmt, false, knobsFocused && ui.selectedKnob == 4, th);
-            drawKnob(colX[1], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, "REV SND", vRevSnd, cp.revSend,   false, knobsFocused && ui.selectedKnob == 5, th);
-            drawKnob(colX[2], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, "PAN",     vPan,    nPan,         true,  knobsFocused && ui.selectedKnob == 6, th);
-            drawKnob(colX[3], rowY[1], knobR, boxHalfW, boxTopPad, boxBotPad, "VOL",     vVol,    cp.volume,    false, knobsFocused && ui.selectedKnob == 7, th);
+            for (int i = 0; i < NUM_PATTERN_SLOTS; ++i) {
+                int col = i % 4;
+                int row = i / 4;
+                int sx = startX + col * (cellW + gap);
+                int sy = startY + row * (cellH + gap);
+
+                const PatternSlot& slot = preset.slots[i];
+                bool isPlaying  = (ui.playingSlot == i);
+                bool isSelected = (gridFocused && ui.selectedSlot == i);
+
+                fillRect(sx, sy, cellW, cellH, slot.used ? th.grid : th.panelDark);
+
+                if (isSelected && isPlaying) {
+                    drawRect(sx, sy, cellW, cellH, th.textMain);
+                    drawRect(sx + 1, sy + 1, cellW - 2, cellH - 2, th.accentOrange);
+                } else if (isSelected) {
+                    drawRect(sx, sy, cellW, cellH, th.textMain);
+                } else if (isPlaying) {
+                    drawRect(sx, sy, cellW, cellH, th.accentOrange);
+                } else {
+                    drawRect(sx, sy, cellW, cellH, th.grid);
+                }
+
+                char idBuf[8];
+                std::snprintf(idBuf, sizeof(idBuf), "M%02d", i + 1);
+                drawText(sx + 8, sy + 7, idBuf, 1, isPlaying ? th.accentOrange : (slot.used ? th.textMain : th.textDim));
+                drawText(sx + 34, sy + 7, slot.tag, 1, slot.used ? th.textMain : th.textDim);
+
+                char repBuf[8];
+                if (slot.used) {
+                    std::snprintf(repBuf, sizeof(repBuf), "x%d", slot.repeats);
+                } else {
+                    std::snprintf(repBuf, sizeof(repBuf), "--");
+                }
+                drawText(sx + cellW - 26, sy + 7, repBuf, 1, isPlaying ? th.accentOrange : th.textDim);
+
+                int barY = sy + 23;
+                int barW = cellW - 16;
+                fillRect(sx + 8, barY, barW, 4, th.panelDark);
+                if (slot.used) {
+                    float ratio = 0.35f;
+                    if (isPlaying) {
+                        ratio = preset.loopPlay
+                            ? 1.0f
+                            : (static_cast<float>(ui.barInSlot) / static_cast<float>(std::max(1, slot.repeats)));
+                    }
+                    int fillW = std::max(4, static_cast<int>(clampf(ratio, 0.0f, 1.0f) * static_cast<float>(barW)));
+                    fillRect(sx + 8, barY, fillW, 4, isPlaying ? th.accentOrange : th.borderLight);
+                }
+            }
+
+            // Нижний ряд из 6 визуальных кнопок: 6*95 + 5*6 = 600 px (x: 20..620)
+            const PatternSlot& curSlot = preset.slots[ui.selectedSlot];
+            char pasteLabel[16];
+            if (ui.clipboardSlot >= 0) {
+                std::snprintf(pasteLabel, sizeof(pasteLabel), "PASTE M%02d", ui.clipboardSlot + 1);
+            } else {
+                std::snprintf(pasteLabel, sizeof(pasteLabel), "PASTE");
+            }
+            char repsLabel[16];
+            std::snprintf(repsLabel, sizeof(repsLabel), "REPS:x%d", curSlot.repeats);
+            const char* loopLabel = preset.loopPlay ? "LOOP:ON" : "LOOP:OFF";
+            const char* clrLabel  = (ui.clearConfirmSlot == ui.selectedSlot) ? "CONF CLR" : "CLEAR";
+
+            const char* btnLabels[6] = {
+                "COPY",
+                pasteLabel,
+                "NEW",
+                clrLabel,
+                repsLabel,
+                loopLabel
+            };
+
+            constexpr int btnW = 95;
+            constexpr int btnGap = 6;
+            for (int b = 0; b < 6; ++b) {
+                int bx = startX + b * (btnW + btnGap);
+                int by = 422;
+                bool bSel = (actionsFocused && ui.selectedAction == b);
+                bool isWarn = (b == 3 && ui.clearConfirmSlot == ui.selectedSlot);
+                bool isLoopOn = (b == 5 && preset.loopPlay);
+
+                fillRect(bx, by, btnW, 22, th.panelDark);
+                uint32_t bBorder = th.grid;
+                if (bSel) bBorder = th.textMain;
+                else if (isWarn || isLoopOn) bBorder = th.mintAccent;
+                drawRect(bx, by, btnW, 22, bBorder);
+
+                uint32_t bText = th.textDim;
+                if (isWarn || isLoopOn) bText = th.mintAccent;
+                else if (bSel) bText = th.textMain;
+                else if (b == 4) bText = th.accentOrange;
+
+                drawTextCentered(bx + btnW / 2, by + 7, btnLabels[b], 1, bText);
+            }
         }
     }
 
@@ -755,6 +819,9 @@ private:
 
         if (ui.toastTimerFrames > 0) {
             --ui.toastTimerFrames;
+            if (ui.clearConfirmTimer > 0 && --ui.clearConfirmTimer == 0) {
+                ui.clearConfirmSlot = -1;
+            }
             fillRect(6, 458, 628, 20, th.mintBg);
             bool showBorder = true;
             if (ui.toastIsWarning && ((ui.toastTimerFrames / 10) % 2 == 1)) {
@@ -772,6 +839,11 @@ private:
             return;
         }
 
+        if (ui.activePage == 1 && (ui.focus == FocusZone::SYNTH_KNOBS || ui.focus == FocusZone::PATTERN_ACTIONS)) {
+            drawTextCentered(SCREEN_WIDTH / 2, 464, "[D-PAD] SLOT / BTN   [A] PLAY / EXEC   [L1/R1] REPS x1..16   [Y] 16 CONTROLS", 1, th.textDim);
+            return;
+        }
+
         switch (ui.focus) {
             case FocusZone::REVERB_KNOBS:
                 drawTextCentered(SCREEN_WIDTH / 2, 464, "[L1/R1] EDIT REVERB   [L2/R2] CH 1..4   [DN] SEQUENCER   [MENU] OPTIONS", 1, th.textDim);
@@ -780,9 +852,10 @@ private:
                 drawTextCentered(SCREEN_WIDTH / 2, 464, "[A] STEP   [B] ACCENT   [B+L1/R1] P-LOCK   [L1/R1] PROB   [L2/R2] CH   [MENU] OPTIONS", 1, th.textDim);
                 break;
             case FocusZone::PAGE_TABS:
-                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L/R or A] SWITCH PAGE   [L2/R2] CH 1..4   [DN] CONTROLS   [MENU] OPTIONS", 1, th.textDim);
+                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L/R or A] SWITCH TAB   [L2/R2] CH 1..4   [DN] GRID   [MENU] OPTIONS", 1, th.textDim);
                 break;
             case FocusZone::SYNTH_KNOBS:
+            case FocusZone::PATTERN_ACTIONS:
                 drawTextCentered(SCREEN_WIDTH / 2, 464, "[L1/R1 or A+L/R] EDIT   [B+L1/R1] FINE/FLT   [A] TRIG   [X] MUTE   [MENU] OPTIONS", 1, th.textDim);
                 break;
         }
