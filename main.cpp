@@ -243,9 +243,10 @@ private:
 // ============================================================================
 // СИНХРОНИЗАЦИЯ ЯЧЕЕК ПАМЯТИ ПАТТЕРНОВ M01..M16
 // ============================================================================
-inline void saveChannelsToSlot(DrumPreset& preset, int slotIdx, const char* customTag = nullptr) {
+inline void saveChannelsToSlot(DrumPreset& preset, int slotIdx, const char* customTag = nullptr, bool createIfEmpty = false) {
     if (slotIdx < 0 || slotIdx >= NUM_PATTERN_SLOTS) return;
     PatternSlot& sl = preset.slots[slotIdx];
+    if (!sl.used && !createIfEmpty) return;
     sl.used = true;
     if (sl.repeats < 1 || sl.repeats > 16) sl.repeats = 2;
     sl.channels = preset.channels;
@@ -255,6 +256,7 @@ inline void saveChannelsToSlot(DrumPreset& preset, int slotIdx, const char* cust
         std::snprintf(sl.tag, sizeof(sl.tag), "PAT%02d", slotIdx + 1);
     }
 }
+
 
 inline void loadSlotToChannels(DrumPreset& preset, int slotIdx) {
     if (slotIdx < 0 || slotIdx >= NUM_PATTERN_SLOTS) return;
@@ -439,7 +441,7 @@ void initFactoryPreset(int index, DrumPreset& preset, DrumSequencer& seq) {
 
     // Сохраняем загруженный бит в первую ячейку M01
     preset.slots[0].repeats = 4;
-    saveChannelsToSlot(preset, 0, "MAIN");
+    saveChannelsToSlot(preset, 0, "MAIN", true);
 }
 
 // ============================================================================
