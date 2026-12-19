@@ -1263,9 +1263,7 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                     std::snprintf(msg, sizeof(msg), "SELECTED PATTERN: M%02d", sIdx + 1);
                     app.ui.showToast(msg, 100, false);
                 } else {
-                    executePatternAction(app, 2); // NEW в пустой ячейке
-                }
-
+                    executePatternAction(app, 2);
                 }
             } else if (app.ui.activePage == 1 && app.ui.focus == FocusZone::PATTERN_ACTIONS) {
                 executePatternAction(app, app.ui.selectedAction);
@@ -1277,6 +1275,7 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
             break;
 
         case JOY_B:
+
             if (app.ui.focus == FocusZone::SEQUENCER && step.active) {
                 step.accent = !step.accent;
                 saveChannelsToSlot(app.preset, app.ui.playingSlot);
