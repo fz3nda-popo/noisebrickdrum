@@ -603,7 +603,7 @@ void toggleWavRecording(AppContext& app) {
 // ДЕЙСТВИЯ НИЖНЕЙ ПАНЕЛИ ЯЧЕЕК ПАМЯТИ (COPY / PASTE / NEW / CLEAR / REPS / LOOP)
 // ============================================================================
 void executePatternAction(AppContext& app, int actionIdx) {
-    int idx = app.ui.selectedSlot;
+    int idx = app.ui.activeSlot;
     PatternSlot& sl = app.preset.slots[idx];
     char msg[64];
 
@@ -1250,6 +1250,8 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                 app.ui.activePage = app.ui.selectedTab;
             } else if (app.ui.activePage == 1 && app.ui.focus == FocusZone::SYNTH_KNOBS) {
                 int sIdx = app.ui.selectedSlot;
+                app.ui.activeSlot = sIdx;
+                app.ui.clearConfirmSlot = -1;
                 if (app.preset.slots[sIdx].used) {
                     SDL_LockAudio();
                     saveChannelsToSlot(app.preset, app.ui.playingSlot);
@@ -1258,10 +1260,12 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
                     loadSlotToChannels(app.preset, sIdx);
                     SDL_UnlockAudio();
                     char msg[48];
-                    std::snprintf(msg, sizeof(msg), "ACTIVE PATTERN: M%02d", sIdx + 1);
+                    std::snprintf(msg, sizeof(msg), "SELECTED PATTERN: M%02d", sIdx + 1);
                     app.ui.showToast(msg, 100, false);
                 } else {
                     executePatternAction(app, 2); // NEW в пустой ячейке
+                }
+
                 }
             } else if (app.ui.activePage == 1 && app.ui.focus == FocusZone::PATTERN_ACTIONS) {
                 executePatternAction(app, app.ui.selectedAction);
@@ -1313,11 +1317,12 @@ void handleButtonDown(AppContext& app, uint8_t btn) {
             } else if (app.ui.activePage == 0 && app.ui.focus == FocusZone::SYNTH_KNOBS) {
                 adjustSynthKnob(app, dir, app.btnB);
             } else if (app.ui.activePage == 1 && (app.ui.focus == FocusZone::SYNTH_KNOBS || app.ui.focus == FocusZone::PATTERN_ACTIONS)) {
-                PatternSlot& sl = app.preset.slots[app.ui.selectedSlot];
+                PatternSlot& sl = app.preset.slots[app.ui.activeSlot];
                 sl.repeats = std::clamp(sl.repeats + dir, 1, 16);
                 char msg[48];
-                std::snprintf(msg, sizeof(msg), "M%02d PLAY COUNT: x%d", app.ui.selectedSlot + 1, sl.repeats);
+                std::snprintf(msg, sizeof(msg), "M%02d PLAY COUNT: x%d", app.ui.activeSlot + 1, sl.repeats);
                 app.ui.showToast(msg, 85, false);
+
             } else if (app.ui.focus == FocusZone::PAGE_TABS) {
                 app.ui.selectedTab = 1 - app.ui.selectedTab;
                 app.ui.activePage = app.ui.selectedTab;
