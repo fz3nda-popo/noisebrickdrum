@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>NoiseBrick Drum (4CH) — 16 Controls & Pattern Chain Preview</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #070809;
+    color: #EAECEF;
+    font-family: Consolas, "Courier New", monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    gap: 12px;
+    user-select: none;
+  }
+  .console-bezel {
+    background: #141619;
+    padding: 16px 20px;
+    border-radius: 14px;
+    border: 2px solid #2A2D34;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255,255,255,0.06);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .bezel-label {
+    font-size: 11px;
+    letter-spacing: 3px;
+    color: #585E6B;
+  }
+  canvas {
+    width: 640px;
+    height: 480px;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    border: 1px solid #000;
+    background: #0E0F11;
+    cursor: pointer;
+  }
+  .controls-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    max-width: 680px;
+    font-size: 12px;
+    color: #7E8490;
+  }
+  .controls-bar span {
+    background: #16181C;
+    border: 1px solid #383C45;
+    padding: 4px 8px;
+    border-radius: 4px;
+  }
+  .controls-bar b { color: #FF6B2B; }
+  .controls-bar i { color: #68C296; font-style: normal; }
+</style>
+</head>
+<body>
+
+<div class="console-bezel">
+  <canvas id="screen" width="640" height="480"></canvas>
+  <div class="bezel-label">ANBERNIC RG35XX PLUS · 640×480</div>
+</div>
+
+<div class="controls-bar">
+  <span><b>Arrows</b> Navigate</span>
+  <span><b>Z</b> Button A (Toggle / Action)</span>
+  <span><b>X</b> Button B (Accent)</span>
+  <span><b>Q / W</b> L1 / R1 (Knob / Reps)</span>
+  <span><b>Tab / A</b> Switch Tab 1 ↔ 2</span>
+  <span><i>Click</i> Any Control, Slot or Button</span>
+</div>
+
+<script>
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+const imgData = ctx.createImageData(640, 480);
+const pixels = new Uint32Array(imgData.data.buffer);
+
+function col32(argb) {
+  const r = (argb >> 16) & 0xFF;
+  const g = (argb >> 8) & 0xFF;
+  const b = argb & 0xFF;
+  return (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+}
+
+const TH = {
+  bg:           col32(0xFF0E0F11),
+  panel:        col32(0xFF16181C),
+  panelDark:    col32(0xFF0B0C0E),
+  slotFilled:   col32(0xFF282B33),
+  slotEmpty:    col32(0xFF131519),
+  grid:         col32(0xFF383C45),
+  borderLight:  col32(0xFF666D7C),
+  textMain:     col32(0xFFEAECEF),
+  textDim:      col32(0xFF7E8490),
+  accentOrange: col32(0xFFFF6B2B),
+  accentAmber:  col32(0xFFD97736),
+  mintBg:       col32(0xFF12241D),
+  mintAccent:   col32(0xFF68C296),
+  recActive:    col32(0xFFE53935)
+};
+
+const FONT_5X7 = [
+  [0x00,0x00,0x00,0x00,0x00],[0x00,0x00,0x5F,0x00,0x00],[0x00,0x07,0x00,0x07,0x00],[0x14,0x7F,0x14,0x7F,0x14],
+  [0x24,0x2A,0x7F,0x2A,0x12],[0x23,0x13,0x08,0x64,0x62],[0x36,0x49,0x55,0x22,0x50],[0x00,0x05,0x03,0x00,0x00],
+  [0x00,0x1C,0x22,0x41,0x00],[0x00,0x41,0x22,0x1C,0x00],[0x14,0x08,0x3E,0x08,0x14],[0x08,0x08,0x3E,0x08,0x08],
+  [0x00,0x50,0x30,0x00,0x00],[0x08,0x08,0x08,0x08,0x08],[0x00,0x60,0x60,0x00,0x00],[0x20,0x10,0x08,0x04,0x02],
+  [0x3E,0x51,0x49,0x45,0x3E],[0x00,0x42,0x7F,0x40,0x00],[0x42,0x61,0x51,0x49,0x46],[0x21,0x41,0x45,0x4B,0x31],
+  [0x18,0x14,0x12,0x7F,0x10],[0x27,0x45,0x45,0x45,0x39],[0x3C,0x4A,0x49,0x49,0x30],[0x01,0x71,0x09,0x05,0x03],
+  [0x36,0x49,0x49,0x49,0x36],[0x06,0x49,0x49,0x29,0x1E],[0x00,0x36,0x36,0x00,0x00],[0x00,0x56,0x36,0x00,0x00],
+  [0x08,0x14,0x22,0x41,0x00],[0x14,0x14,0x14,0x14,0x14],[0x00,0x41,0x22,0x14,0x08],[0x02,0x01,0x51,0x09,0x06],
+  [0x32,0x49,0x79,0x41,0x3E],[0x7E,0x11,0x11,0x11,0x7E],[0x7F,0x49,0x49,0x49,0x36],[0x3E,0x41,0x41,0x41,0x22],
+  [0x7F,0x41,0x41,0x22,0x1C],[0x7F,0x49,0x49,0x49,0x41],[0x7F,0x09,0x09,0x09,0x01],[0x3E,0x41,0x49,0x49,0x7A],
+  [0x7F,0x08,0x08,0x08,0x7F],[0x00,0x41,0x7F,0x41,0x00],[0x20,0x40,0x41,0x3F,0x01],[0x7F,0x08,0x14,0x22,0x41],
+  [0x7F,0x40,0x40,0x40,0x40],[0x7F,0x02,0x0C,0x02,0x7F],[0x7F,0x04,0x08,0x10,0x7F],[0x3E,0x41,0x41,0x41,0x3E],
+  [0x7F,0x09,0x09,0x09,0x06],[0x3E,0x41,0x51,0x21,0x5E],[0x7F,0x09,0x19,0x29,0x46],[0x46,0x49,0x49,0x49,0x31],
+  [0x01,0x01,0x7F,0x01,0x01],[0x3F,0x40,0x40,0x40,0x3F],[0x1F,0x20,0x40,0x20,0x1F],[0x3F,0x40,0x38,0x40,0x3F],
+  [0x63,0x14,0x08,0x14,0x63],[0x07,0x08,0x70,0x08,0x07],[0x61,0x51,0x49,0x45,0x43],[0x00,0x7F,0x41,0x41,0x00],
+  [0x02,0x04,0x08,0x10,0x20],[0x00,0x41,0x41,0x7F,0x00],[0x04,0x02,0x01,0x02,0x04],[0x40,0x40,0x40,0x40,0x40]
+];
+
+const SOURCES = ["FM-SUB", "X-MOD", "MTL-6", "CHAOS", "NOI-W", "NOI-P", "COMB", "GRAN"];
+const DISTS   = ["SOFT", "HARD", "FOLD", "BITS", "SRAT", "RING"];
+const FILTERS = ["LP", "BP", "HP"];
+const ALGOS   = ["MAN", "EUCLID", "CELL30", "PERLIN", "CHAOS"];
+const RATCHS  = ["x1", "x2", "x3", "x4", "x8"];
+const LABELS  = ["1:KICK", "2:SNAR", "3:METL", "4:NOIS"];
+const PAT_ACTIONS = ["COPY", "PASTE", "NEW", "CLEAR", "REPS"];
+
+const state = {
+  activeChannel: 0,
+  activePage: 1, // Стартуем сразу на вкладке 2 (Pattern Slots), клик/Tab переключает на 1 (16 Controls)
+  focus: 3,      // 0: REVERB, 1: SEQ, 2: TABS, 3: LOWER_GRID, 4: PAT_ACTIONS
+  selectedRevKnob: 0,
+  selectedStep: 0,
+  selectedTab: 1,
+  selectedCtrl: 0,   // 0..15 на вкладке 1
+  selectedSlot: 1,   // 0..15 на вкладке 2
+  selectedAction: 0, // 0..4 кнопки COPY / PASTE / NEW / CLEAR / REPS
+  playingSlot: 0,    // Какая ячейка играет сейчас (оранжевый контур)
+  barInSlot: 1,      // Текущий проход повтора (1..repeats)
+  clipboardSlot: null,
+  clearConfirmSlot: -1,
+  clearConfirmTimer: 0,
+  bpm: 128,
+  swing: 0.06,
+  playStep: 0,
+  toastText: "TAB 2: PATTERN SLOTS 4X4 · CLICK TAB 1 FOR ALL 16 CONTROLS",
+  toastTimer: 180,
+  toastWarning: false,
+  reverb: { mix: 0.25, size: 0.65, cutoff: 0.60, fltMode: 2 },
+  ctrl: {
+    source: 0, pitch: 34, shape: 0.68, decay: 0.34, dist: 0, drive: 0.35, cutoff: 0.72, res: 0.22,
+    length: 16, algo: 1, ratchet: 0, revStep: 0.15, perlin: 0.20, revSend: 0.24, pan: -0.10, vol: 0.90
+  },
+  // 16 ячеек памяти паттернов (repeats: 0 = INF loop, 1..16 = число проходов)
+  slots: Array.from({ length: 16 }, (_, i) => ({
+    used: i < 4,
+    repeats: i === 0 ? 4 : (i === 1 ? 2 : (i === 2 ? 4 : (i === 3 ? 1 : 2))),
+    tag: i === 0 ? "MAIN" : (i === 1 ? "VAR A" : (i === 2 ? "BREAK" : (i === 3 ? "FILL" : "EMPTY"))),
+    steps: Array.from({ length: 16 }, (__, s) => ({
+      active: i < 4 ? ((s + i) % 4 === 0 || (i === 2 && s === 14)) : false,
+      accent: s === 0 || s === 8
+    }))
+  }))
+};
+
+function showToast(msg, frames = 130, warn = false) {
+  state.toastText = msg;
+  state.toastTimer = frames;
+  state.toastWarning = warn;
+}
+
+function putPixel(x, y, c) {
+  if (x >= 0 && x < 640 && y >= 0 && y < 480) pixels[y * 640 + x] = c;
+}
+function fillRect(x, y, w, h, c) {
+  const x0 = Math.max(0, x | 0), y0 = Math.max(0, y | 0);
+  const x1 = Math.min(640, (x + w) | 0), y1 = Math.min(480, (y + h) | 0);
+  for (let py = y0; py < y1; py++) {
+    const row = py * 640;
+    for (let px = x0; px < x1; px++) pixels[row + px] = c;
+  }
+}
+function drawRect(x, y, w, h, c) {
+  fillRect(x, y, w, 1, c);
+  fillRect(x, y + h - 1, w, 1, c);
+  fillRect(x, y, 1, h, c);
+  fillRect(x + w - 1, y, 1, h, c);
+}
+function drawLine(x0, y0, x1, y1, c) {
+  x0 |= 0; y0 |= 0; x1 |= 0; y1 |= 0;
+  let dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+  let dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  while (true) {
+    putPixel(x0, y0, c);
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+function drawBgArc(cx, cy, radius, thickness, startDeg, endDeg, c) {
+  if (endDeg < startDeg) return;
+  const rInner = radius - thickness;
+  for (let deg = startDeg; deg <= endDeg; deg += 1.8) {
+    const rad = deg * Math.PI / 180;
+    const cs = Math.cos(rad), sn = Math.sin(rad);
+    for (let r = rInner; r <= radius; r++) {
+      putPixel(cx + Math.round(cs * r), cy + Math.round(sn * r), c);
+    }
+  }
+}
+function drawChar(x, y, ch, scale, c) {
+  let code = ch.toUpperCase().charCodeAt(0) - 32;
+  if (code < 0 || code >= 64) code = 0;
+  const glyph = FONT_5X7[code];
+  for (let col = 0; col < 5; col++) {
+    const bits = glyph[col];
+    for (let row = 0; row < 7; row++) {
+      if ((bits >> row) & 1) {
+        if (scale === 1) putPixel(x + col, y + row, c);
+        else fillRect(x + col * scale, y + row * scale, scale, scale, c);
+      }
+    }
+  }
+}
+function drawText(x, y, str, scale, c) {
+  for (let i = 0; i < str.length; i++) drawChar(x + i * 6 * scale, y, str[i], scale, c);
+}
+function drawTextCentered(cx, y, str, scale, c) {
+  if (!str.length) return;
+  drawText(cx - (((str.length * 6 * scale - scale) / 2) | 0), y, str, scale, c);
+}
+
+// Компактная крутилка размера верхнего реверба (R = 13)
+function drawKnob(cx, cy, r, boxW, boxH, label, valueStr, norm, bipolar, selected) {
+  norm = Math.max(0, Math.min(1, norm));
+  if (selected) {
+    drawRect(cx - ((boxW / 2) | 0), cy - ((boxH / 2) | 0), boxW, boxH, TH.textMain);
+  }
+  const startDeg = 135, spanDeg = 270, endDeg = 405;
+  drawBgArc(cx, cy, r, 3, startDeg, endDeg, TH.grid);
+  const valDeg = startDeg + norm * spanDeg;
+  const arcCol = selected ? TH.accentOrange : TH.accentAmber;
+  if (bipolar) {
+    const mid = 270;
+    if (valDeg >= mid) drawBgArc(cx, cy, r, 3, mid, valDeg, arcCol);
+    else drawBgArc(cx, cy, r, 3, valDeg, mid, arcCol);
+  } else {
+    drawBgArc(cx, cy, r, 3, startDeg, valDeg, arcCol);
+  }
+  const rad = valDeg * Math.PI / 180;
+  drawLine(cx, cy, cx + Math.round(Math.cos(rad) * (r - 4)), cy + Math.round(Math.sin(rad) * (r - 4)),
+           selected ? TH.textMain : TH.accentOrange);
+  drawTextCentered(cx, cy - r - 13, label, 1, selected ? TH.textMain : TH.textDim);
+  drawTextCentered(cx, cy + r + 7, valueStr, 1, selected ? TH.textMain : TH.textDim);
+}
+
+// Окошко-селектор (в точности в том же габарите, что и компактная крутилка)
+function drawSelector(cx, cy, r, boxW, boxH, label, valueStr, selected) {
+  if (selected) {
+    drawRect(cx - ((boxW / 2) | 0), cy - ((boxH / 2) | 0), boxW, boxH, TH.textMain);
+  }
+  drawTextCentered(cx, cy - r - 13, label, 1, selected ? TH.textMain : TH.textDim);
+  const iw = 50, ih = 18;
+  const ix = cx - ((iw / 2) | 0), iy = cy - ((ih / 2) | 0);
+  fillRect(ix, iy, iw, ih, TH.panelDark);
+  drawRect(ix, iy, iw, ih, selected ? TH.borderLight : TH.grid);
+  drawTextCentered(cx, iy + 6, valueStr, 1, TH.accentOrange);
+  drawTextCentered(cx, cy + r + 7, "L1/R1", 1, selected ? TH.textMain : TH.textDim);
+}
+
+let phase = 0;
+
+function render() {
+  fillRect(0, 0, 640, 480, TH.bg);
+
+  // 1. TOP BAR (y: 0..34)
+  fillRect(0, 0, 640, 34, TH.panel);
+  fillRect(0, 34, 640, 1, TH.grid);
+  drawText(8, 7, "NOISEBRICK", 1, TH.textMain);
+  drawText(8, 19, "DRUM 4CH", 1, TH.textDim);
+
+  const pSlot = state.slots[state.playingSlot];
+  const repsStr = pSlot.repeats === 0 ? "INF" : `${state.barInSlot}/${pSlot.repeats}`;
+  fillRect(76, 6, 74, 22, TH.panelDark);
+  drawRect(76, 6, 74, 22, TH.accentOrange);
+  drawTextCentered(113, 13, `M${String(state.playingSlot + 1).padStart(2, '0')} ${repsStr}`, 1, TH.accentOrange);
+
+  fillRect(156, 6, 36, 22, TH.panelDark);
+  drawRect(156, 6, 36, 22, TH.grid);
+  drawTextCentered(174, 13, "WAV", 1, TH.textDim);
+
+  drawText(202, 10, `BPM:${String(state.bpm).padStart(3, ' ')}`, 2, TH.textMain);
+  drawText(298, 10, `SWG:${String(Math.round(state.swing * 100)).padStart(2, ' ')}%`, 2, TH.accentOrange);
+
+  fillRect(400, 4, 142, 26, TH.panelDark);
+  drawRect(400, 4, 142, 26, TH.grid);
+  let px0 = 402, py0 = 17;
+  for (let i = 0; i < 64; i++) {
+    const s = Math.sin(i * 0.35 + phase) * Math.exp(-((i % 16) * 0.14)) * 0.85;
+    const px = 402 + Math.round((i * 138) / 63);
+    const py = 17 - Math.round(s * 11);
+    if (i > 0) drawLine(px0, py0, px, py, TH.accentOrange);
+    px0 = px; py0 = py;
+  }
+  drawText(552, 7, "CPU:18%", 1, TH.textMain);
+  drawText(552, 19, "BL: 80%", 1, TH.textDim);
+
+  // 2. CHANNELS & REVERB BAR (y: 38..106)
+  for (let ch = 0; ch < 4; ch++) {
+    const tx = 6 + ch * 88, ty = 39;
+    const sel = state.activeChannel === ch;
+    fillRect(tx, ty, 84, 66, sel ? TH.panelDark : TH.panel);
+    drawRect(tx, ty, 84, 66, sel ? TH.mintAccent : TH.grid);
+    drawText(tx + 6, ty + 8, LABELS[ch], 1, sel ? TH.mintAccent : TH.textDim);
+    drawText(tx + 6, ty + 20, SOURCES[state.ctrl.source], 1, sel ? TH.textMain : TH.textDim);
+    drawText(tx + 6, ty + 35, `LEN:${String(state.ctrl.length).padStart(2, '0')}`, 1, TH.textDim);
+    fillRect(tx + 6, ty + 52, 72, 6, TH.bg);
+    drawRect(tx + 6, ty + 52, 72, 6, TH.grid);
+    fillRect(tx + 7, ty + 53, sel ? 48 : 16, 4, sel ? TH.mintAccent : TH.accentOrange);
+  }
+
+  fillRect(362, 39, 272, 66, TH.panel);
+  drawRect(362, 39, 272, 66, state.focus === 0 ? TH.borderLight : TH.grid);
+  const rv = state.reverb;
+  const rCols = [397, 464, 531, 598];
+  drawKnob(rCols[0], 73, 13, 62, 58, "REV MIX",  `${Math.round(rv.mix * 100)}%`, rv.mix, false, state.focus === 0 && state.selectedRevKnob === 0);
+  drawKnob(rCols[1], 73, 13, 62, 58, "REV SIZE", `${Math.round(rv.size * 100)}%`, rv.size, false, state.focus === 0 && state.selectedRevKnob === 1);
+  drawKnob(rCols[2], 73, 13, 62, 58, "REV FLT",  `${Math.round(rv.cutoff * 100)}%`, rv.cutoff, false, state.focus === 0 && state.selectedRevKnob === 2);
+  drawSelector(rCols[3], 73, 13, 62, 58, "FLT MODE", FILTERS[rv.fltMode], state.focus === 0 && state.selectedRevKnob === 3);
+
+  // 3. SEQUENCER ZONE (y: 111..208)
+  fillRect(6, 111, 628, 97, TH.panel);
+  drawRect(6, 111, 628, 97, state.focus === 1 ? TH.borderLight : TH.grid);
+  const cellW = 38;
+  for (let ch = 0; ch < 4; ch++) {
+    const sy = 115 + ch * 7;
+    for (let s = 0; s < 16; s++) {
+      const sx = 14 + s * cellW;
+      const act = pSlot.steps[s].active;
+      if (s === state.playStep) fillRect(sx + 1, sy, cellW - 3, 5, TH.mintAccent);
+      else if (act) fillRect(sx + 1, sy, cellW - 3, 5, TH.borderLight);
+      else fillRect(sx + 1, sy, cellW - 3, 5, TH.panelDark);
+    }
+  }
+  for (let s = 0; s < 16; s++) {
+    const bx = 14 + s * cellW, by = 146, bw = 35, bh = 56;
+    const st = pSlot.steps[s];
+    const bg = st.active ? (st.accent ? TH.borderLight : TH.grid) : TH.panelDark;
+    fillRect(bx, by, bw, bh, bg);
+    if (s === state.playStep) fillRect(bx + 1, by + 1, bw - 2, 3, TH.mintAccent);
+    drawRect(bx, by, bw, bh, (state.focus === 1 && state.selectedStep === s) ? TH.textMain : TH.grid);
+    const tc = st.active ? (st.accent ? TH.bg : TH.textMain) : TH.textDim;
+    drawText(bx + 4, by + 7, String(s + 1).padStart(2, '0'), 1, tc);
+    if (st.active) drawText(bx + 4, by + 19, "100", 1, tc);
+  }
+
+  // 4. LOWER ZONE (y: 213..452)
+  const lowerFocused = state.focus >= 2;
+  fillRect(6, 213, 628, 239, TH.panel);
+  drawRect(6, 213, 628, 239, lowerFocused ? TH.borderLight : TH.grid);
+
+  const tabLabels = ["1. ALL 16 CONTROLS", "2. PATTERN SLOTS (16)"];
+  for (let t = 0; t < 2; t++) {
+    const tx = 14 + t * 248, ty = 218, tw = 240, thH = 20;
+    const isCur = state.activePage === t;
+    const isTabCur = state.focus === 2 && state.selectedTab === t;
+    fillRect(tx, ty, tw, thH, isCur ? TH.panelDark : TH.panel);
+    drawRect(tx, ty, tw, thH, isTabCur ? TH.textMain : (isCur ? TH.accentOrange : TH.grid));
+    drawTextCentered(tx + 120, ty + 6, tabLabels[t], 1, isCur ? TH.accentOrange : TH.textDim);
+  }
+  const clipStr = state.clipboardSlot !== null ? `CLIP:M${String(state.clipboardSlot + 1).padStart(2, '0')}` : "CLIP:EMPTY";
+  drawText(524, 224, clipStr, 1, state.clipboardSlot !== null ? TH.mintAccent : TH.textDim);
+  fillRect(7, 242, 626, 1, TH.grid);
+
+  if (state.activePage === 0) {
+    // === ВКЛАДКА 1: ВСЕ 16 ЭЛЕМЕНТОВ (2 ряда × 8 колонок, R = 13 как у реверба) ===
+    const c = state.ctrl;
+    const row0 = [
+      { type: 'sel',  label: 'SRC',   val: SOURCES[c.source] },
+      { type: 'knob', label: 'PITCH', val: `${c.pitch.toFixed(0)}`, norm: (c.pitch - 12) / 84, bip: false },
+      { type: 'knob', label: 'SHAPE', val: `${c.shape >= 0 ? '+' : ''}${Math.round(c.shape * 100)}%`, norm: (c.shape + 1) / 2, bip: true },
+      { type: 'knob', label: 'DECAY', val: `${Math.round(c.decay * 100)}%`, norm: c.decay, bip: false },
+      { type: 'sel',  label: 'DIST',  val: DISTS[c.dist] },
+      { type: 'knob', label: 'DRIVE', val: `${Math.round(c.drive * 100)}%`, norm: c.drive, bip: false },
+      { type: 'knob', label: 'CUTOF', val: `${Math.round(c.cutoff * 100)}%`, norm: c.cutoff, bip: false },
+      { type: 'knob', label: 'RES',   val: `${Math.round(c.res * 100)}%`, norm: c.res, bip: false }
+    ];
+    const row1 = [
+      { type: 'knob', label: 'LEN',   val: `${c.length}`, norm: (c.length - 1) / 15, bip: false },
+      { type: 'sel',  label: 'ALGO',  val: ALGOS[c.algo] },
+      { type: 'sel',  label: 'RATCH', val: RATCHS[c.ratchet] },
+      { type: 'knob', label: 'REV.S', val: `${Math.round(c.revStep * 100)}%`, norm: c.revStep, bip: false },
+      { type: 'knob', label: 'PERLN', val: `${Math.round(c.perlin * 100)}%`, norm: c.perlin, bip: false },
+      { type: 'knob', label: 'R.SND', val: `${Math.round(c.revSend * 100)}%`, norm: c.revSend, bip: false },
+      { type: 'knob', label: 'PAN',   val: `${c.pan >= 0 ? '+' : ''}${Math.round(c.pan * 100)}`, norm: (c.pan + 1) / 2, bip: true },
+      { type: 'knob', label: 'VOL',   val: `${Math.round(c.vol * 100)}%`, norm: c.vol, bip: false }
+    ];
+    drawText(20, 249, "SYNTH & DESTROY", 1, TH.textDim);
+    drawText(20, 353, "RHYTHM & SPACE", 1, TH.textDim);
+
+    const all = [...row0, ...row1];
+    for (let i = 0; i < 16; i++) {
+      const col = i % 8;
+      const row = (i / 8) | 0;
+      const cx = 54 + col * 76;        // Равномерный шаг 76 px, поля по 18 px слева/справа
+      const cy = row === 0 ? 301 : 405;
+      const item = all[i];
+      const sel = state.focus === 3 && state.selectedCtrl === i;
+      if (item.type === 'sel') drawSelector(cx, cy, 13, 72, 70, item.label, item.val, sel);
+      else drawKnob(cx, cy, 13, 72, 70, item.label, item.val, item.norm, item.bip, sel);
+    }
+  } else {
+    // === ВКЛАДКА 2: СЕТКА 4×4 = 16 ЯЧЕЕК ПАМЯТИ ПАТТЕРНОВ (ровные поля 14 px, зазор 8 px) ===
+    // 14 + 4*144 + 3*8 + 14 = 628 px (0 px остатка!)
+    const startX = 20, startY = 254, cellW2 = 144, cellH2 = 34, gap = 8;
+    for (let i = 0; i < 16; i++) {
+      const col = i % 4;
+      const row = (i / 4) | 0;
+      const sx = startX + col * (cellW2 + gap);
+      const sy = startY + row * (cellH2 + gap);
+      const slot = state.slots[i];
+
+      const isPlaying  = state.playingSlot === i;
+      const isSelected = state.focus === 3 && state.selectedSlot === i;
+
+      // Неактивные/пустые ячейки серые, заполненные чуть плотнее
+      fillRect(sx, sy, cellW2, cellH2, slot.used ? TH.slotFilled : TH.slotEmpty);
+
+      // Контуры: играющая = оранжевый контур, выделенная = белый контур
+      if (isSelected && isPlaying) {
+        drawRect(sx, sy, cellW2, cellH2, TH.textMain);
+        drawRect(sx + 1, sy + 1, cellW2 - 2, cellH2 - 2, TH.accentOrange);
+      } else if (isSelected) {
+        drawRect(sx, sy, cellW2, cellH2, TH.textMain);
+      } else if (isPlaying) {
+        drawRect(sx, sy, cellW2, cellH2, TH.accentOrange);
+      } else {
+        drawRect(sx, sy, cellW2, cellH2, TH.grid);
+      }
+
+      const idStr = `M${String(i + 1).padStart(2, '0')}`;
+      drawText(sx + 8, sy + 7, idStr, 1, isPlaying ? TH.accentOrange : (slot.used ? TH.textMain : TH.textDim));
+      drawText(sx + 34, sy + 7, slot.tag, 1, slot.used ? TH.textMain : TH.textDim);
+
+      const repLabel = slot.used ? (slot.repeats === 0 ? "INF" : `x${slot.repeats}`) : "--";
+      drawText(sx + cellW2 - 26, sy + 7, repLabel, 1, isPlaying ? TH.accentOrange : TH.textDim);
+
+      // Полоска прогресса повторов для играющей ячейки / мини-шаги для занятой
+      const barY = sy + 23, barW = cellW2 - 16;
+      fillRect(sx + 8, barY, barW, 4, TH.panelDark);
+      if (slot.used) {
+        const ratio = isPlaying
+          ? (slot.repeats === 0 ? (state.playStep + 1) / 16 : ((state.barInSlot - 1) + (state.playStep + 1) / 16) / slot.repeats)
+          : 0.35;
+        fillRect(sx + 8, barY, Math.max(4, Math.round(barW * ratio)), 4, isPlaying ? TH.accentOrange : TH.borderLight);
+      }
+    }
+
+    // Нижняя полоска визуальных кнопок управления ячейками (y: 422..444)
+    // 5 кнопок с тем же ровным внешним отступом 14 px и шагом 8 px: 5*113 + 4*8 = 597 -> x: 20..620
+    const cur = state.slots[state.selectedSlot];
+    const btnLabels = [
+      "COPY",
+      state.clipboardSlot !== null ? `PASTE M${String(state.clipboardSlot + 1).padStart(2, '0')}` : "PASTE",
+      "NEW EMPTY",
+      state.clearConfirmSlot === state.selectedSlot ? "CONFIRM CLR" : "CLEAR",
+      `REPS: ${cur.repeats === 0 ? 'INF' : 'x' + cur.repeats}`
+    ];
+    for (let b = 0; b < 5; b++) {
+      const bw = 113;
+      const bx = 20 + b * (bw + 8);
+      const by = 422;
+      const bSel = state.focus === 4 && state.selectedAction === b;
+      const isWarn = b === 3 && state.clearConfirmSlot === state.selectedSlot;
+      fillRect(bx, by, bw, 22, TH.panelDark);
+      drawRect(bx, by, bw, 22, bSel ? TH.textMain : (isWarn ? TH.mintAccent : TH.grid));
+      drawTextCentered(bx + ((bw / 2) | 0), by + 7, btnLabels[b], 1,
+                       isWarn ? TH.mintAccent : (bSel ? TH.textMain : (b === 4 ? TH.accentOrange : TH.textDim)));
+    }
+  }
+
+  // 5. FOOTER & MINT TOAST (y: 456..479)
+  fillRect(0, 456, 640, 24, TH.panel);
+  fillRect(0, 456, 640, 1, TH.grid);
+  if (state.toastTimer > 0) {
+    state.toastTimer--;
+    if (state.clearConfirmTimer > 0 && --state.clearConfirmTimer === 0) state.clearConfirmSlot = -1;
+    fillRect(6, 458, 628, 20, TH.mintBg);
+    const blinkOff = state.toastWarning && ((state.toastTimer / 10) | 0) % 2 === 1;
+    if (!blinkOff) drawRect(6, 458, 628, 20, TH.mintAccent);
+    drawTextCentered(320, 464, state.toastText, 1, TH.mintAccent);
+  } else {
+    const hint = state.activePage === 0
+      ? "[D-PAD] NAV 2X8   [L1/R1] EDIT VALUE   [A] TRIG   [TAB] PATTERN SLOTS"
+      : "[D-PAD] SLOT / BTN   [A] PLAY / RUN   [L1/R1] REPS (x1..x16 / INF)   [TAB] 16 CONTROLS";
+    drawTextCentered(320, 464, hint, 1, TH.textDim);
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+// Автопереход по цепочке заполненных паттернов в соответствии с REPS
+setInterval(() => {
+  phase += 0.35;
+  state.playStep = (state.playStep + 1) % 16;
+  if (state.playStep === 0) {
+    const cur = state.slots[state.playingSlot];
+    if (cur.repeats > 0) {
+      if (state.barInSlot < cur.repeats) {
+        state.barInSlot++;
+      } else {
+        state.barInSlot = 1;
+        for (let off = 1; off <= 16; off++) {
+          const next = (state.playingSlot + off) % 16;
+          if (state.slots[next].used) {
+            state.playingSlot = next;
+            break;
+          }
+        }
+      }
+    }
+  }
+}, 140);
+
+function loop() {
+  render();
+  requestAnimationFrame(loop);
+}
+loop();
+
+function runPatternAction(actionIdx) {
+  const idx = state.selectedSlot;
+  const s = state.slots[idx];
+  const name = `M${String(idx + 1).padStart(2, '0')}`;
+  if (actionIdx === 0) {
+    state.clipboardSlot = idx;
+    showToast(`COPIED PATTERN ${name} TO CLIPBOARD`);
+  } else if (actionIdx === 1) {
+    if (state.clipboardSlot === null) {
+      showToast("CLIPBOARD IS EMPTY — COPY A PATTERN FIRST", 120, true);
+      return;
+    }
+    const src = state.slots[state.clipboardSlot];
+    s.used = true;
+    s.tag = src.tag === "EMPTY" ? `CPY${String(state.clipboardSlot + 1).padStart(2, '0')}` : src.tag;
+    s.repeats = src.repeats;
+    s.steps = src.steps.map(x => ({ ...x }));
+    showToast(`PASTED M${String(state.clipboardSlot + 1).padStart(2, '0')} -> ${name}`);
+  } else if (actionIdx === 2) {
+    s.used = true;
+    s.tag = "USER";
+    s.repeats = 2;
+    s.steps = Array.from({ length: 16 }, () => ({ active: false, accent: false }));
+    state.playingSlot = idx;
+    state.barInSlot = 1;
+    showToast(`CREATED EMPTY PATTERN IN ${name}`);
+  } else if (actionIdx === 3) {
+    if (state.clearConfirmSlot !== idx) {
+      state.clearConfirmSlot = idx;
+      state.clearConfirmTimer = 220;
+      showToast(`CLEAR ${name}? PRESS [A] AGAIN TO CONFIRM`, 220, true);
+    } else {
+      state.clearConfirmSlot = -1;
+      s.used = false;
+      s.tag = "EMPTY";
+      s.repeats = 1;
+      s.steps = Array.from({ length: 16 }, () => ({ active: false, accent: false }));
+      showToast(`CLEARED PATTERN SLOT ${name}`);
+    }
+  } else if (actionIdx === 4) {
+    s.repeats = (s.repeats + 1) % 17; // 0 = INF, 1..16
+    showToast(`${name} PLAY COUNT: ${s.repeats === 0 ? 'INFINITE LOOP' : 'x' + s.repeats}`);
+  }
+}
+
+function adjustSelected(dir) {
+  if (state.activePage === 1) {
+    const s = state.slots[state.selectedSlot];
+    s.repeats = (s.repeats + dir + 17) % 17;
+    showToast(`M${String(state.selectedSlot + 1).padStart(2, '0')} PLAY COUNT: ${s.repeats === 0 ? 'INF' : 'x' + s.repeats}`, 90);
+    return;
+  }
+  const c = state.ctrl;
+  const i = state.selectedCtrl;
+  if (i === 0) c.source = (c.source + dir + 8) % 8;
+  else if (i === 1) c.pitch = Math.max(12, Math.min(96, c.pitch + dir));
+  else if (i === 2) c.shape = Math.max(-1, Math.min(1, c.shape + dir * 0.05));
+  else if (i === 3) c.decay = Math.max(0.01, Math.min(1, c.decay + dir * 0.04));
+  else if (i === 4) c.dist = (c.dist + dir + 6) % 6;
+  else if (i === 5) c.drive = Math.max(0, Math.min(1, c.drive + dir * 0.04));
+  else if (i === 6) c.cutoff = Math.max(0, Math.min(1, c.cutoff + dir * 0.04));
+  else if (i === 7) c.res = Math.max(0, Math.min(0.95, c.res + dir * 0.04));
+  else if (i === 8) c.length = Math.max(1, Math.min(16, c.length + dir));
+  else if (i === 9) c.algo = (c.algo + dir + 5) % 5;
+  else if (i === 10) c.ratchet = (c.ratchet + dir + 5) % 5;
+  else if (i === 11) c.revStep = Math.max(0, Math.min(1, c.revStep + dir * 0.04));
+  else if (i === 12) c.perlin = Math.max(0, Math.min(1, c.perlin + dir * 0.04));
+  else if (i === 13) c.revSend = Math.max(0, Math.min(1, c.revSend + dir * 0.04));
+  else if (i === 14) c.pan = Math.max(-1, Math.min(1, c.pan + dir * 0.08));
+  else if (i === 15) c.vol = Math.max(0, Math.min(1, c.vol + dir * 0.04));
+}
+
+window.addEventListener('keydown', (e) => {
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', ' '].includes(e.key)) e.preventDefault();
+  if (e.key === 'Tab' || e.key === 'a') {
+    state.activePage = 1 - state.activePage;
+    state.selectedTab = state.activePage;
+    state.focus = 3;
+    return;
+  }
+  if (e.key === 'q') adjustSelected(-1);
+  if (e.key === 'w') adjustSelected(1);
+  if (e.key === 'z') {
+    if (state.activePage === 1 && state.focus === 3) {
+      if (state.slots[state.selectedSlot].used) {
+        state.playingSlot = state.selectedSlot;
+        state.barInSlot = 1;
+        showToast(`NOW PLAYING M${String(state.playingSlot + 1).padStart(2, '0')}`);
+      } else {
+        runPatternAction(2);
+      }
+    } else if (state.activePage === 1 && state.focus === 4) {
+      runPatternAction(state.selectedAction);
+    }
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    const d = e.key === 'ArrowRight' ? 1 : -1;
+    state.clearConfirmSlot = -1;
+    if (state.focus === 2) {
+      state.selectedTab = 1 - state.selectedTab;
+      state.activePage = state.selectedTab;
+    } else if (state.focus === 3 && state.activePage === 0) {
+      const r = (state.selectedCtrl / 8) | 0;
+      state.selectedCtrl = r * 8 + ((state.selectedCtrl % 8 + d + 8) % 8);
+    } else if (state.focus === 3 && state.activePage === 1) {
+      const r = (state.selectedSlot / 4) | 0;
+      state.selectedSlot = r * 4 + ((state.selectedSlot % 4 + d + 4) % 4);
+    } else if (state.focus === 4) {
+      state.selectedAction = (state.selectedAction + d + 5) % 5;
+    }
+  }
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    const d = e.key === 'ArrowDown' ? 1 : -1;
+    state.clearConfirmSlot = -1;
+    if (state.activePage === 0 && state.focus === 3) {
+      if (d > 0 && state.selectedCtrl < 8) state.selectedCtrl += 8;
+      else if (d < 0 && state.selectedCtrl >= 8) state.selectedCtrl -= 8;
+      else if (d < 0) state.focus = 2;
+    } else if (state.activePage === 1) {
+      if (state.focus === 3) {
+        const r = (state.selectedSlot / 4) | 0;
+        const c = state.selectedSlot % 4;
+        if (d > 0 && r < 3) state.selectedSlot = (r + 1) * 4 + c;
+        else if (d > 0 && r === 3) state.focus = 4;
+        else if (d < 0 && r > 0) state.selectedSlot = (r - 1) * 4 + c;
+        else if (d < 0 && r === 0) state.focus = 2;
+      } else if (state.focus === 4 && d < 0) {
+        state.focus = 3;
+      }
+    }
+  }
+});
+
+canvas.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (640 / rect.width);
+  const y = (e.clientY - rect.top) * (480 / rect.height);
+  if (y >= 218 && y <= 238) {
+    const t = x < 260 ? 0 : 1;
+    state.activePage = t;
+    state.selectedTab = t;
+    state.focus = 2;
+  } else if (state.activePage === 0 && y >= 250 && y <= 448) {
+    state.focus = 3;
+    const col = Math.max(0, Math.min(7, Math.floor((x - 18) / 76)));
+    const row = y < 350 ? 0 : 1;
+    state.selectedCtrl = row * 8 + col;
+  } else if (state.activePage === 1 && y >= 254 && y <= 414) {
+    state.focus = 3;
+    const col = Math.max(0, Math.min(3, Math.floor((x - 20) / 152)));
+    const row = Math.max(0, Math.min(3, Math.floor((y - 254) / 42)));
+    const idx = row * 4 + col;
+    if (state.selectedSlot === idx && state.slots[idx].used) {
+      state.playingSlot = idx;
+      state.barInSlot = 1;
+      showToast(`NOW PLAYING M${String(idx + 1).padStart(2, '0')}`);
+    }
+    state.selectedSlot = idx;
+  } else if (state.activePage === 1 && y >= 422 && y <= 444) {
+    state.focus = 4;
+    const b = Math.max(0, Math.min(4, Math.floor((x - 20) / 121)));
+    state.selectedAction = b;
+    runPatternAction(b);
+  }
+});
+</script>
+</body>
+</html>
