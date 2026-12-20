@@ -4,10 +4,10 @@
 
 <img width="640" height="480" alt="noisebrick_tab1_controls" src="https://github.com/user-attachments/assets/d5afbb61-05a9-4f18-b741-2d4a686ad1b2" />
 
-<img width="640" height="480" alt="noisebrick_tab2_slots" src="https://github.com/user-attachments/assets/18b7eba4-a9ae-4d54-8644-4195090b706c" />
-
-
 Evolving from [`fz3nda-popo/noisebrick_2.0`](https://github.com), this project combines zero-allocation real-time digital synthesis, bidirectional reverse envelopes, algorithmic rhythm generation, a 16-slot pattern chain sequencer, and seamless D-Pad 2D navigation across the entire interface.
+
+
+<img width="640" height="480" alt="noisebrick_tab2_slots" src="https://github.com/user-attachments/assets/18b7eba4-a9ae-4d54-8644-4195090b706c" />
 
 ---
 
