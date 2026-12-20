@@ -2,12 +2,14 @@
 
 **A 4-channel experimental industrial noise drum machine, polymetric groovebox, and 16-slot pattern chainer** built for the **Anbernic RG35XX Plus** handheld console (Allwinner H700, Knulli OS, SDL 1.2, 640×480).
 
-<img width="640" height="480" alt="noisebrick_tab1_controls" src="https://github.com/user-attachments/assets/d5afbb61-05a9-4f18-b741-2d4a686ad1b2" />
+<img width="640" height="480" alt="noisebrick_tab1_controls" src="https://github.com/user-attachments/assets/21b526ba-62bd-474d-ab84-bb640bbe78b5" />
+
 
 Evolving from [`fz3nda-popo/noisebrick_2.0`](https://github.com), this project combines zero-allocation real-time digital synthesis, bidirectional reverse envelopes, algorithmic rhythm generation, a 16-slot pattern chain sequencer, and seamless D-Pad 2D navigation across the entire interface.
 
+<img width="640" height="480" alt="noisebrick_tab2_slots" src="https://github.com/user-attachments/assets/f369b2cc-83bb-4ca7-85d9-81aca5b865a5" />
 
-<img width="640" height="480" alt="noisebrick_tab2_slots" src="https://github.com/user-attachments/assets/18b7eba4-a9ae-4d54-8644-4195090b706c" />
+
 
 ---
 
