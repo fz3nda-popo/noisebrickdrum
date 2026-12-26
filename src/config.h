@@ -1,8 +1,8 @@
 #pragma once
 
-#include <cstdint>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace nb {
 
@@ -24,12 +24,16 @@ constexpr int AUDIO_BUFFER_SIZE   = 1024;
 constexpr int AUDIO_BUFFER_SIZE   = 512;
 #endif
 
-constexpr int NUM_CHANNELS        = 4;
+constexpr int NUM_CHANNELS        = 6;
 constexpr int MAX_STEPS           = 16;
 constexpr int NUM_PATTERN_SLOTS   = 16;
 constexpr int MAX_PRESETS         = 100;
 constexpr int NUM_FACTORY_PRESETS = 5;
 constexpr int SCOPE_SAMPLES       = 64;
+
+// Заголовок версии бинарного файла пресета (защита от несовместимых старых 4CH дампов)
+constexpr uint32_t PRESET_FILE_MAGIC   = 0x4E424436u; // "NBD6"
+constexpr uint16_t PRESET_FILE_VERSION = 2;
 
 // Максимальная длина буфера Tape Reverse на один канал (350 мс при 44.1 kHz)
 constexpr int TAPE_REV_MAX_SAMPLES = (SAMPLE_RATE * 350) / 1000;
@@ -86,7 +90,7 @@ enum JoyButton : uint8_t {
 #endif
 
 // ============================================================================
-// ПЕРЕЧИСЛЕНИЯ ПАРАМЕТРОВ СИНТЕЗА, ЭФФЕКТОВ И СЕКВЕНСОРА
+// ПЕРЕЧИСЛЕНИЯ ПАРАМЕТРОВ СИНТЕЗА, ЭФФЕКТОВ, СЕКВЕНСОРА И РАНДОМИЗАТОРА
 // ============================================================================
 enum class SynthSource : int {
     FM_SUB = 0,
@@ -97,6 +101,12 @@ enum class SynthSource : int {
     NOI_P,
     COMB,
     GRAN,
+    PD_SYN,
+    WV_TBL,
+    CLK_BP,
+    SUB_SQ,
+    SPK_NS,
+    FORMNT,
     COUNT
 };
 
@@ -143,6 +153,48 @@ enum class RatchetMode : int {
     COUNT
 };
 
+// Стили глобальной умной рандомизации
+enum class RandomStyle : int {
+    FULL_RANDOM = 0,
+    EDM,
+    NOISE,
+    EXPERIMENTAL,
+    STRANGE_BEATS,
+    COUNT
+};
+
+// Синхронизация каналов и сброс полиметрии при генерации
+enum class ChannelSyncMode : int {
+    OFF = 0,
+    GROOVE,
+    STRICT,
+    COUNT
+};
+
+// Фикс алгоритма ритма для глобального рандомизатора
+enum class AlgoLockMode : int {
+    AUTO = 0,     // Стиль сам выбирает алгоритм
+    KEEP_CURRENT, // Не менять текущий алгоритм канала
+    FIX_MAN,
+    FIX_EUCLID,
+    FIX_CELL30,
+    FIX_PERLIN,
+    FIX_CHAOS,
+    COUNT
+};
+
+// Сетка / шаг разрешённых позиций для рандомизации шагов
+enum class RandomStepGrid : int {
+    ALL_16 = 0,
+    GRID_8TH,     // Шаги 1, 3, 5, 7, 9, 11, 13, 15
+    OFFBEATS,     // Слабые доли 3, 7, 11, 15 (и соседние акценты)
+    EVERY_2,      // Шаг 2 (0, 2, 4, ...)
+    EVERY_3,      // Шаг 3 (0, 3, 6, 9, 12, 15)
+    EVERY_4,      // Шаг 4 (0, 4, 8, 12)
+    ODD_STEPS,    // Нечётные индексы (1, 3, 5, 7, 9, 11, 13, 15)
+    COUNT
+};
+
 // Ярусы сквозной 2D-навигации крестовиной
 enum class FocusZone : int {
     REVERB_KNOBS    = 0, // Ярус 1: 4 элемента мастер-реверберации
@@ -153,7 +205,8 @@ enum class FocusZone : int {
 };
 
 constexpr const char* SOURCE_NAMES[static_cast<int>(SynthSource::COUNT)] = {
-    "FM-SUB", "X-MOD", "MTL-6", "CHAOS", "NOI-W", "NOI-P", "COMB", "GRAN"
+    "FM-SUB", "X-MOD",  "MTL-6",  "CHAOS",  "NOI-W",  "NOI-P",  "COMB",
+    "GRAN",   "PD-SYN", "WV-TBL", "CLK-BP", "SUB-SQ", "SPK-NS", "FORMNT"
 };
 
 constexpr const char* DIST_NAMES[static_cast<int>(DistMode::COUNT)] = {
@@ -181,11 +234,49 @@ constexpr const char* RATCHET_NAMES[static_cast<int>(RatchetMode::COUNT)] = {
 };
 
 constexpr const char* CHANNEL_LABELS[NUM_CHANNELS] = {
-    "1:KICK", "2:SNAR", "3:METL", "4:NOIS"
+    "1:KICK", "2:SNAR", "3:METL", "4:NOIS", "5:PERC", "6:BASS"
+};
+
+constexpr const char* CHANNEL_SHORT_LABELS[NUM_CHANNELS] = {
+    "1:KCK", "2:SNR", "3:MTL", "4:NOI", "5:PRC", "6:BSS"
 };
 
 constexpr const char* FACTORY_PRESET_NAMES[NUM_FACTORY_PRESETS] = {
     "ELECTRO", "DNB", "HIPHOP", "JAZZ", "TRIPHOP"
+};
+
+constexpr const char* RANDOM_STYLE_NAMES[static_cast<int>(RandomStyle::COUNT)] = {
+    "FULL RANDOM", "EDM", "NOISE", "EXPERIMENTAL", "STRANGE BEATS"
+};
+
+constexpr const char* SYNC_MODE_NAMES[static_cast<int>(ChannelSyncMode::COUNT)] = {
+    "OFF", "GROOVE", "STRICT"
+};
+
+constexpr const char* ALGO_LOCK_NAMES[static_cast<int>(AlgoLockMode::COUNT)] = {
+    "AUTO", "KEEP CUR", "MAN", "EUCLID", "CELL30", "PERLIN", "CHAOS"
+};
+
+constexpr const char* STEP_GRID_NAMES[static_cast<int>(RandomStepGrid::COUNT)] = {
+    "ALL 1/16", "1/8 GRID", "OFFBEATS", "STEP x2", "STEP x3", "STEP x4", "ODD ONLY"
+};
+
+// Глобальные настройки умного рандомизатора (страница 2 системного меню)
+struct RandomizerConfig {
+    RandomStyle style       = RandomStyle::EDM;
+    ChannelSyncMode sync    = ChannelSyncMode::GROOVE;
+    AlgoLockMode algoLock   = AlgoLockMode::AUTO;
+    RandomStepGrid stepGrid = RandomStepGrid::ALL_16;
+    int stepOffset          = 0; // 0..3 сдвиг пользовательского шага сетки
+
+    // Замки (true = НЕ менять при рандомизации)
+    bool lockBpmSwing       = false;
+    bool lockPitchScale     = false;
+    bool lockSource         = false;
+    bool lockSynthDist      = false;
+    bool lockSpace          = false;
+    bool lockLength         = false;
+    bool lockRhythm         = false;
 };
 
 // ============================================================================
@@ -332,12 +423,19 @@ struct MasterReverbParams {
 
 struct DrumPreset {
     bool isSaved  = false;
-    bool loopPlay = true; // true = циклический луп активной ячейки, false = воспроизведение цепочки по Start
+    bool loopPlay = true; // true = циклический луп активной ячейки, false = цепочка по Start
     float bpm     = DEFAULT_BPM;
     float swing   = 0.0f;
     MasterReverbParams reverb;
+    RandomizerConfig randomizer;
     std::array<ChannelParams, NUM_CHANNELS> channels;
     std::array<PatternSlot, NUM_PATTERN_SLOTS> slots{};
+};
+
+struct PresetFileHeader {
+    uint32_t magic   = PRESET_FILE_MAGIC;
+    uint16_t version = PRESET_FILE_VERSION;
+    uint16_t size    = static_cast<uint16_t>(sizeof(DrumPreset));
 };
 
 } // namespace nb

@@ -12,10 +12,10 @@
 namespace nb {
 
 // ============================================================================
-// СОСТОЯНИЕ ИНТЕРФЕЙСА, НАВИГАЦИИ, ЯЧЕЕК ПАТТЕРНОВ И СИСТЕМНОГО МЕНЮ
+// СОСТОЯНИЕ ИНТЕРФЕЙСА, НАВИГАЦИИ, ЯЧЕЕК ПАТТЕРНОВ И 2-СТРАНИЧНОГО МЕНЮ
 // ============================================================================
 struct UiState {
-    int activeChannel     = 0;                    // 0..3
+    int activeChannel     = 0;                    // 0..5 (6 каналов)
     int activePage        = 0;                    // 0 = ALL 16 CONTROLS, 1 = PATTERN SLOTS (16)
     FocusZone focus       = FocusZone::SEQUENCER; // Текущий ярус фокуса
     int selectedRevKnob   = 0;                    // 0..3 (ярус REVERB_KNOBS)
@@ -40,9 +40,11 @@ struct UiState {
     std::array<bool, MAX_PRESETS> slotHasFile{};
     bool overwriteConfirm = false;
 
-    // Основное всплывающее меню (10 пунктов)
-    static constexpr int MENU_ITEM_COUNT = 10;
+    // Двухстраничное системное меню: страница 0 = SYSTEM, страница 1 = RANDOMIZER
+    static constexpr int SYSTEM_MENU_COUNT = 10;
+    static constexpr int RANDOM_MENU_COUNT = 12;
     bool menuOpen         = false;
+    int menuPage          = 0;                    // 0 = SYSTEM, 1 = RANDOMIZER
     int menuCursor        = 0;
 
     bool isRecording      = false;
@@ -66,7 +68,7 @@ struct UiState {
     }
 
     void pushScopeSample(float s) {
-        scopeBuf[scopeWriteIdx_] = clampf(s, -1.0f, 1.0f);
+        scopeBuf[static_cast<size_t>(scopeWriteIdx_)] = clampf(s, -1.0f, 1.0f);
         scopeWriteIdx_ = (scopeWriteIdx_ + 1) % SCOPE_SAMPLES;
     }
 };
@@ -79,7 +81,7 @@ static constexpr uint8_t FONT_5X7[64][5] = {
     {0x00,0x00,0x5F,0x00,0x00}, // '!'
     {0x00,0x07,0x00,0x07,0x00}, // '"'
     {0x14,0x7F,0x14,0x7F,0x14}, // '#'
-    {0x24,0x2A,0x7F,0x2A,0x12}, // '$'
+    {0x24,0x2A,0x7F,0x2A,0x12}, // '\$'
     {0x23,0x13,0x08,0x64,0x62}, // '%'
     {0x36,0x49,0x55,0x22,0x50}, // '&'
     {0x00,0x05,0x03,0x00,0x00}, // '''
@@ -142,7 +144,7 @@ static constexpr uint8_t FONT_5X7[64][5] = {
 };
 
 // ============================================================================
-// ПРОГРАММНЫЙ UI-РЕНДЕРЕР NOISEBRICK DRUM (640x480 ARGB8888)
+// ПРОГРАММНЫЙ UI-РЕНДЕРЕР NOISEBRICK DRUM 6CH (640x480 ARGB8888)
 // ============================================================================
 class DrumRenderer {
 public:
@@ -357,10 +359,9 @@ private:
         fillRect(0, 34, SCREEN_WIDTH, 1, th.grid);
 
         drawText(8, 7, "NOISEBRICK", 1, th.textMain);
-        drawText(8, 19, "DRUM 4CH", 1, th.textDim);
+        drawText(8, 19, "DRUM 6CH", 1, th.textDim);
 
-        // Текущая играющая ячейка M01..M16 и режим LOOP / счетчик повторов
-        const PatternSlot& pSlot = preset.slots[ui.playingSlot];
+        const PatternSlot& pSlot = preset.slots[static_cast<size_t>(ui.playingSlot)];
         char pBuf[24];
         if (preset.loopPlay) {
             std::snprintf(pBuf, sizeof(pBuf), "M%02d LOOP", ui.playingSlot + 1);
@@ -401,7 +402,7 @@ private:
         int prevY = midY;
         for (int i = 0; i < SCOPE_SAMPLES; ++i) {
             int idx = (ui.scopeWriteIdx_ + i) % SCOPE_SAMPLES;
-            float s = ui.scopeBuf[idx];
+            float s = ui.scopeBuf[static_cast<size_t>(idx)];
             int px = scopeX + 2 + (i * (scopeW - 4)) / (SCOPE_SAMPLES - 1);
             int py = midY - static_cast<int>(s * static_cast<float>(scopeH / 2 - 2));
             if (i > 0) {
@@ -421,44 +422,45 @@ private:
     }
 
     // ------------------------------------------------------------------------
-    // 2. ЯРУС 1: ВКЛАДКИ КАНАЛОВ И БЛОК РЕВЕРБЕРАЦИИ (y: 38..106)
+    // 2. ЯРУС 1: 6 КАРТОЧЕК КАНАЛОВ (x: 6..351) И РУЧНОЙ РЕВЕРБ (x: 362..634)
     // ------------------------------------------------------------------------
     void renderChannelsAndReverbBar(const DrumPreset& preset,
                                     const DrumEngine& engine,
                                     const UiState& ui,
                                     const ThemePalette& th) {
-        constexpr int tabW = 84;
+        // 6 * 55 + 5 * 3 = 345 px (x: 6..351)
+        constexpr int tabW = 55;
         constexpr int tabH = 66;
-        constexpr int tabGap = 4;
+        constexpr int tabGap = 3;
 
         for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
             int tx = 6 + ch * (tabW + tabGap);
             int ty = 39;
             bool isSelected = (ui.activeChannel == ch);
-            const ChannelParams& cp = preset.channels[ch];
+            const ChannelParams& cp = preset.channels[static_cast<size_t>(ch)];
 
             fillRect(tx, ty, tabW, tabH, isSelected ? th.panelDark : th.panel);
             drawRect(tx, ty, tabW, tabH, isSelected ? th.mintAccent : th.grid);
 
-            drawText(tx + 6, ty + 8, CHANNEL_LABELS[ch], 1, isSelected ? th.mintAccent : th.textDim);
-            drawText(tx + 6, ty + 20, SOURCE_NAMES[static_cast<int>(cp.source)], 1, isSelected ? th.textMain : th.textDim);
+            drawText(tx + 4, ty + 8, CHANNEL_SHORT_LABELS[ch], 1, isSelected ? th.mintAccent : th.textDim);
+            drawText(tx + 4, ty + 20, SOURCE_NAMES[static_cast<int>(cp.source)], 1, isSelected ? th.textMain : th.textDim);
 
             if (cp.muted) {
-                fillRect(tx + 6, ty + 33, 42, 11, th.panelDark);
-                drawRect(tx + 6, ty + 33, 42, 11, th.recActive);
-                drawText(tx + 12, ty + 35, "MUTE", 1, th.recActive);
+                fillRect(tx + 4, ty + 33, 34, 11, th.panelDark);
+                drawRect(tx + 4, ty + 33, 34, 11, th.recActive);
+                drawText(tx + 8, ty + 35, "MUTE", 1, th.recActive);
             } else {
-                char lenBuf[16];
-                std::snprintf(lenBuf, sizeof(lenBuf), "LEN:%02d", cp.length);
-                drawText(tx + 6, ty + 35, lenBuf, 1, th.textDim);
+                char lenBuf[12];
+                std::snprintf(lenBuf, sizeof(lenBuf), "L:%02d", cp.length);
+                drawText(tx + 4, ty + 35, lenBuf, 1, th.textDim);
             }
 
             float trig = engine.getTriggerLevel(ch);
-            int barW = static_cast<int>(trig * static_cast<float>(tabW - 12));
-            fillRect(tx + 6, ty + 52, tabW - 12, 6, th.bg);
-            drawRect(tx + 6, ty + 52, tabW - 12, 6, th.grid);
+            int barW = static_cast<int>(trig * static_cast<float>(tabW - 10));
+            fillRect(tx + 5, ty + 52, tabW - 10, 6, th.bg);
+            drawRect(tx + 5, ty + 52, tabW - 10, 6, th.grid);
             if (barW > 2) {
-                fillRect(tx + 7, ty + 53, barW - 2, 4, isSelected ? th.mintAccent : th.accentOrange);
+                fillRect(tx + 6, ty + 53, barW - 2, 4, isSelected ? th.mintAccent : th.accentOrange);
             }
         }
 
@@ -487,7 +489,7 @@ private:
     }
 
     // ------------------------------------------------------------------------
-    // 3. ЯРУС 2: ОБЗОР ПОЛИМЕТРИИ И СЕТКА 16 ШАГОВ СЕКВЕНСОРА (y: 111..208)
+    // 3. ЯРУС 2: ОБЗОР ПОЛИМЕТРИИ (6 ДОРОЖЕК) И СЕТКА 16 ШАГОВ (y: 111..208)
     // ------------------------------------------------------------------------
     void renderSequencerZone(const DrumPreset& preset,
                              const DrumSequencer& seq,
@@ -507,26 +509,29 @@ private:
         constexpr int stripW = 612;
         constexpr int cellStepW = stripW / MAX_STEPS;
 
+        // 6 компактных линий полиметрии по 3 px высоты с шагом 4 px (y: 116..140)
         for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
-            int sy = 115 + ch * 7;
-            const ChannelParams& cp = preset.channels[ch];
+            int sy = 116 + ch * 4;
+            const ChannelParams& cp = preset.channels[static_cast<size_t>(ch)];
             int playStep = seq.getCurrentStep(ch);
 
             for (int s = 0; s < MAX_STEPS; ++s) {
                 int sx = stripStartX + s * cellStepW;
                 if (s >= cp.length) {
-                    fillRect(sx + 1, sy, cellStepW - 3, 5, th.bg);
+                    fillRect(sx + 1, sy, cellStepW - 3, 3, th.bg);
                 } else if (s == playStep && seq.isPlaying()) {
-                    fillRect(sx + 1, sy, cellStepW - 3, 5, th.mintAccent);
-                } else if (cp.steps[s].active) {
-                    fillRect(sx + 1, sy, cellStepW - 3, 5, cp.muted ? th.textDim : (cp.steps[s].accent ? th.textMain : th.borderLight));
+                    fillRect(sx + 1, sy, cellStepW - 3, 3, th.mintAccent);
+                } else if (cp.steps[static_cast<size_t>(s)].active) {
+                    fillRect(sx + 1, sy, cellStepW - 3, 3,
+                             cp.muted ? th.textDim
+                                      : (cp.steps[static_cast<size_t>(s)].accent ? th.textMain : th.borderLight));
                 } else {
-                    fillRect(sx + 1, sy, cellStepW - 3, 5, th.panelDark);
+                    fillRect(sx + 1, sy, cellStepW - 3, 3, th.panelDark);
                 }
             }
         }
 
-        const ChannelParams& curCh = preset.channels[ui.activeChannel];
+        const ChannelParams& curCh = preset.channels[static_cast<size_t>(ui.activeChannel)];
         int playHead = seq.getCurrentStep(ui.activeChannel);
 
         for (int s = 0; s < MAX_STEPS; ++s) {
@@ -535,7 +540,7 @@ private:
             int bw = cellStepW - 3;
             int bh = 56;
 
-            const StepData& st = curCh.steps[s];
+            const StepData& st = curCh.steps[static_cast<size_t>(s)];
             bool inRange = (s < curCh.length);
             bool isCursor = (ui.selectedStep == s);
             bool isPlayingNow = (s == playHead && seq.isPlaying());
@@ -607,10 +612,11 @@ private:
         bool tabsFocused    = (ui.focus == FocusZone::PAGE_TABS);
         bool gridFocused    = (ui.focus == FocusZone::SYNTH_KNOBS);
         bool actionsFocused = (ui.focus == FocusZone::PATTERN_ACTIONS);
-        const ChannelParams& cp = preset.channels[ui.activeChannel];
+        const ChannelParams& cp = preset.channels[static_cast<size_t>(ui.activeChannel)];
 
         fillRect(zoneX, zoneY, zoneW, zoneH, th.panel);
-        drawRect(zoneX, zoneY, zoneW, zoneH, (tabsFocused || gridFocused || actionsFocused) ? th.borderLight : th.grid);
+        drawRect(zoneX, zoneY, zoneW, zoneH,
+                 (tabsFocused || gridFocused || actionsFocused) ? th.borderLight : th.grid);
 
         constexpr int tabY = 218;
         constexpr int tabH = 20;
@@ -648,8 +654,7 @@ private:
         fillRect(zoneX + 1, 242, zoneW - 2, 1, th.grid);
 
         if (ui.activePage == 0) {
-            // === ВКЛАДКА 1: 2 СИММЕТРИЧНЫХ РЯДА ПО 8 ЭЛЕМЕНТОВ (БЕЗ ЗАГОЛОВКОВ НАД РЯДАМИ) ===
-            // 17 + 78 + 19 + 78 + 17 = 209 px ровно до пикселя (y: 243..452)
+            // === ВКЛАДКА 1: 2 СИММЕТРИЧНЫХ РЯДА ПО 8 ЭЛЕМЕНТОВ ===
             constexpr int colStart = 54;
             constexpr int colStep  = 76;
             constexpr int rowCY[2] = { 299, 396 };
@@ -665,12 +670,13 @@ private:
             std::snprintf(vDecay, sizeof(vDecay), "%d%%", static_cast<int>(std::round(cp.decay * 100.0f)));
             std::snprintf(vDrive, sizeof(vDrive), "%d%%", static_cast<int>(std::round(cp.drive * 100.0f)));
             std::snprintf(vCut,   sizeof(vCut),   "%d%%", static_cast<int>(std::round(cp.cutoff * 100.0f)));
-            std::snprintf(vRes,   sizeof(vRes),   "%s%d", FILTER_NAMES[static_cast<int>(cp.fltMode)], static_cast<int>(std::round(cp.resonance * 100.0f)));
+            std::snprintf(vRes,   sizeof(vRes),   "%s%d",
+                          FILTER_NAMES[static_cast<int>(cp.fltMode)],
+                          static_cast<int>(std::round(cp.resonance * 100.0f)));
 
             float nPitch = (cp.pitch - 12.0f) / (96.0f - 12.0f);
             float nShape = (cp.shape + 1.0f) * 0.5f;
 
-            // Ряд 0 (индексы 0..7)
             drawSelectorBox(colStart + 0 * colStep, rowCY[0], knobR, boxW, boxH, selW, selH, "SRC",   SOURCE_NAMES[static_cast<int>(cp.source)], "L1/R1", gridFocused && ui.selectedKnob == 0, th);
             drawKnob(       colStart + 1 * colStep, rowCY[0], knobR, boxW, boxH,             "PITCH", vPitch, nPitch, false, gridFocused && ui.selectedKnob == 1, th);
             drawKnob(       colStart + 2 * colStep, rowCY[0], knobR, boxW, boxH,             "SHAPE", vShape, nShape, true,  gridFocused && ui.selectedKnob == 2, th);
@@ -691,7 +697,6 @@ private:
             float nLen = static_cast<float>(cp.length - 1) / static_cast<float>(MAX_STEPS - 1);
             float nPan = (cp.pan + 1.0f) * 0.5f;
 
-            // Ряд 1 (индексы 8..15)
             drawKnob(       colStart + 0 * colStep, rowCY[1], knobR, boxW, boxH,             "LEN",   vLen, nLen, false, gridFocused && ui.selectedKnob == 8, th);
             drawSelectorBox(colStart + 1 * colStep, rowCY[1], knobR, boxW, boxH, selW, selH, "ALGO",  ALGO_NAMES[static_cast<int>(cp.algo)], "L1/R1", gridFocused && ui.selectedKnob == 9, th);
             drawSelectorBox(colStart + 2 * colStep, rowCY[1], knobR, boxW, boxH, selW, selH, "RATCH", RATCHET_NAMES[static_cast<int>(cp.ratchet)], "L1/R1", gridFocused && ui.selectedKnob == 10, th);
@@ -701,8 +706,7 @@ private:
             drawKnob(       colStart + 6 * colStep, rowCY[1], knobR, boxW, boxH,             "PAN",   vPan,   nPan, true, gridFocused && ui.selectedKnob == 14, th);
             drawKnob(       colStart + 7 * colStep, rowCY[1], knobR, boxW, boxH,             "VOL",   vVol,   cp.volume, false, gridFocused && ui.selectedKnob == 15, th);
         } else {
-            // === ВКЛАДКА 2: ЧЕТКАЯ СЕТКА 4x4 ЯЧЕЕК ПАМЯТИ ПАТТЕРНОВ M01..M16 ===
-            // Отступы по краям 14 px (x: 20..620), 4*144 + 3*8 = 600 px ровно до пикселя
+            // === ВКЛАДКА 2: СЕТКА 4x4 ЯЧЕЕК ПАМЯТИ ПАТТЕРНОВ M01..M16 ===
             constexpr int startX = 20;
             constexpr int startY = 254;
             constexpr int cellW  = 144;
@@ -715,11 +719,10 @@ private:
                 int sx = startX + col * (cellW + gap);
                 int sy = startY + row * (cellH + gap);
 
-                const PatternSlot& slot = preset.slots[i];
+                const PatternSlot& slot = preset.slots[static_cast<size_t>(i)];
                 bool isPlaying  = (ui.playingSlot == i);
                 bool isSelected = (gridFocused && ui.selectedSlot == i);
 
-                // Темно-графитовый фон у занятой ячейки для четкого контраста с оранжевым текстом
                 fillRect(sx, sy, cellW, cellH, slot.used ? 0xFF22252C : th.panelDark);
 
                 if (isSelected && isPlaying) {
@@ -765,8 +768,7 @@ private:
                 }
             }
 
-            // Нижний ряд из 6 визуальных кнопок: 6*95 + 5*6 = 600 px (x: 20..620)
-            const PatternSlot& curSlot = preset.slots[ui.activeSlot];
+            const PatternSlot& curSlot = preset.slots[static_cast<size_t>(ui.activeSlot)];
             char pasteLabel[16];
             if (ui.clipboardSlot >= 0) {
                 std::snprintf(pasteLabel, sizeof(pasteLabel), "PASTE M%02d", ui.clipboardSlot + 1);
@@ -844,7 +846,7 @@ private:
         }
 
         if (ui.menuOpen) {
-            drawTextCentered(SCREEN_WIDTH / 2, 464, "[UP/DN] MOVE   [L/R] CHANGE   [A] CONFIRM   [B/MENU] CLOSE", 1, th.textDim);
+            drawTextCentered(SCREEN_WIDTH / 2, 464, "[Y] PAGE 1/2   [UP/DN] MOVE   [L/R] CHANGE   [A] APPLY   [B/MENU] CLOSE", 1, th.textDim);
             return;
         }
 
@@ -855,13 +857,13 @@ private:
 
         switch (ui.focus) {
             case FocusZone::REVERB_KNOBS:
-                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L1/R1] EDIT REVERB   [L2/R2] CH 1..4   [DN] SEQUENCER   [MENU] OPTIONS", 1, th.textDim);
+                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L1/R1] EDIT REVERB (MANUAL)   [L2/R2] CH 1..6   [DN] SEQUENCER   [MENU] OPTIONS", 1, th.textDim);
                 break;
             case FocusZone::SEQUENCER:
                 drawTextCentered(SCREEN_WIDTH / 2, 464, "[A] STEP   [B] ACCENT   [B+L1/R1] P-LOCK   [L1/R1] PROB   [L2/R2] CH   [MENU] OPTIONS", 1, th.textDim);
                 break;
             case FocusZone::PAGE_TABS:
-                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L/R or A] SWITCH TAB   [L2/R2] CH 1..4   [DN] GRID   [MENU] OPTIONS", 1, th.textDim);
+                drawTextCentered(SCREEN_WIDTH / 2, 464, "[L/R or A] SWITCH TAB   [L2/R2] CH 1..6   [DN] GRID   [MENU] OPTIONS", 1, th.textDim);
                 break;
             case FocusZone::SYNTH_KNOBS:
             case FocusZone::PATTERN_ACTIONS:
@@ -871,12 +873,11 @@ private:
     }
 
     // ------------------------------------------------------------------------
-    // 6. ОСНОВНОЕ ВСПЛЫВАЮЩЕЕ МЕНЮ (10 ПУНКТОВ)
+    // 6. ДВУХСТРАНИЧНОЕ СИСТЕМНОЕ МЕНЮ (1. SYSTEM / 2. RANDOMIZER)
     // ------------------------------------------------------------------------
     void renderMenuModal(const DrumPreset& preset, const UiState& ui, const ThemePalette& th) {
-        (void)preset;
-        constexpr int mw = 420;
-        constexpr int mh = 286;
+        constexpr int mw = 446;
+        constexpr int mh = 326;
         constexpr int mx = (SCREEN_WIDTH - mw) / 2;
         constexpr int my = (SCREEN_HEIGHT - mh) / 2 - 8;
 
@@ -884,62 +885,100 @@ private:
         drawRect(mx, my, mw, mh, th.borderLight);
         drawRect(mx + 2, my + 2, mw - 4, mh - 4, th.grid);
 
-        drawTextCentered(SCREEN_WIDTH / 2, my + 11, "NOISEBRICK DRUM - SYSTEM MENU", 1, th.textMain);
-        fillRect(mx + 12, my + 24, mw - 24, 1, th.grid);
+        // Вкладки страниц меню наверху модального окна
+        for (int p = 0; p < 2; ++p) {
+            int tx = mx + 14 + p * 212;
+            int ty = my + 8;
+            bool isCur = (ui.menuPage == p);
+            fillRect(tx, ty, 206, 18, isCur ? th.panelDark : th.panel);
+            drawRect(tx, ty, 206, 18, isCur ? th.accentOrange : th.grid);
+            drawTextCentered(tx + 103, ty + 5,
+                             (p == 0) ? "1. SYSTEM & PRESETS" : "2. RANDOMIZER (GLOBAL)",
+                             1, isCur ? th.accentOrange : th.textDim);
+        }
 
-        char lineTheme[56];
-        std::snprintf(lineTheme, sizeof(lineTheme), "THEME             : < %s >", th.name);
+        if (ui.menuPage == 0) {
+            char lineTheme[64];
+            std::snprintf(lineTheme, sizeof(lineTheme), "THEME             : < %s >", th.name);
 
-        char lineSlot[64];
-        bool hasFile = ui.slotHasFile[ui.menuSlotCursor];
-        if (hasFile) {
-            std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d* [USER SAVED] >", ui.menuSlotCursor + 1);
-        } else if (ui.menuSlotCursor < NUM_FACTORY_PRESETS) {
-            std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d  [%s] >", ui.menuSlotCursor + 1, FACTORY_PRESET_NAMES[ui.menuSlotCursor]);
+            char lineSlot[64];
+            bool hasFile = ui.slotHasFile[static_cast<size_t>(ui.menuSlotCursor)];
+            if (hasFile) {
+                std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d* [USER SAVED] >", ui.menuSlotCursor + 1);
+            } else if (ui.menuSlotCursor < NUM_FACTORY_PRESETS) {
+                std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d  [%s] >",
+                              ui.menuSlotCursor + 1, FACTORY_PRESET_NAMES[ui.menuSlotCursor]);
+            } else {
+                std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d  [EMPTY] >", ui.menuSlotCursor + 1);
+            }
+
+            char lineWav[64];
+            if (ui.isRecording) {
+                std::snprintf(lineWav, sizeof(lineWav), "WAV RECORDING     : [ STOP REC (%s) ]", ui.currentWavName);
+            } else {
+                std::snprintf(lineWav, sizeof(lineWav), "WAV RECORDING     : [ START REC 44.1kHz ]");
+            }
+
+            const char* items[UiState::SYSTEM_MENU_COUNT] = {
+                lineTheme,
+                lineSlot,
+                "LOAD PRESET FROM SLOT",
+                hasFile ? "SAVE PRESET (OVERWRITE P-SLOT*)" : "SAVE PRESET TO SLOT",
+                lineWav,
+                "RND: CHANNEL SOUND ONLY",
+                "RND: CHANNEL FULL (SOUND + RHYTHM)",
+                "RND: GLOBAL STYLED (ALL 6CH, NO REV)",
+                "RESET TO DEFAULT PRESET",
+                "EXIT TO KNULLI"
+            };
+
+            for (int i = 0; i < UiState::SYSTEM_MENU_COUNT; ++i) {
+                int iy = my + 36 + i * 26;
+                bool sel = (ui.menuCursor == i);
+                if (i == 4 || i == 5 || i == 8) {
+                    fillRect(mx + 16, iy - 3, mw - 32, 1, th.grid);
+                }
+                if (sel) {
+                    fillRect(mx + 14, iy - 1, mw - 28, 20, th.panelDark);
+                    drawRect(mx + 14, iy - 1, mw - 28, 20, th.mintAccent);
+                }
+                uint32_t col = sel ? th.mintAccent : th.textMain;
+                if (!sel && i == 4 && ui.isRecording) col = th.recActive;
+                drawText(mx + 22, iy + 5, items[i], 1, col);
+            }
         } else {
-            std::snprintf(lineSlot, sizeof(lineSlot), "PRESET SLOT       : < P%02d  [EMPTY] >", ui.menuSlotCursor + 1);
+            const RandomizerConfig& rc = preset.randomizer;
+            char lines[UiState::RANDOM_MENU_COUNT][64];
+            std::snprintf(lines[0],  sizeof(lines[0]),  "STYLE             : < %s >", RANDOM_STYLE_NAMES[static_cast<int>(rc.style)]);
+            std::snprintf(lines[1],  sizeof(lines[1]),  "CHANNEL SYNC      : < %s >", SYNC_MODE_NAMES[static_cast<int>(rc.sync)]);
+            std::snprintf(lines[2],  sizeof(lines[2]),  "ALGORITHM FIX     : < %s >", ALGO_LOCK_NAMES[static_cast<int>(rc.algoLock)]);
+            std::snprintf(lines[3],  sizeof(lines[3]),  "STEP GRID         : < %s >", STEP_GRID_NAMES[static_cast<int>(rc.stepGrid)]);
+            std::snprintf(lines[4],  sizeof(lines[4]),  "GRID SHIFT OFFSET : < +%d STEP >", rc.stepOffset);
+            std::snprintf(lines[5],  sizeof(lines[5]),  "LOCK BPM & SWING  : [ %s ]", rc.lockBpmSwing ? "LOCKED" : "FREE");
+            std::snprintf(lines[6],  sizeof(lines[6]),  "LOCK PITCH/SCALE  : [ %s ]", rc.lockPitchScale ? "LOCKED" : "FREE");
+            std::snprintf(lines[7],  sizeof(lines[7]),  "LOCK SRC ENGINE   : [ %s ]", rc.lockSource ? "LOCKED" : "FREE");
+            std::snprintf(lines[8],  sizeof(lines[8]),  "LOCK SYNTH & DIST : [ %s ]", rc.lockSynthDist ? "LOCKED" : "FREE");
+            std::snprintf(lines[9],  sizeof(lines[9]),  "LOCK CH SPACE     : [ %s ] (REV MANUAL)", rc.lockSpace ? "LOCKED" : "FREE");
+            std::snprintf(lines[10], sizeof(lines[10]), "LOCK LENGTH & STP : [ %s / %s ]",
+                          rc.lockLength ? "LEN" : "FREE", rc.lockRhythm ? "STP" : "FREE");
+            std::snprintf(lines[11], sizeof(lines[11]), ">>> GENERATE 6CH GLOBAL NOW <<<");
+
+            for (int i = 0; i < UiState::RANDOM_MENU_COUNT; ++i) {
+                int iy = my + 34 + i * 23;
+        bool sel = (ui.menuCursor == i);
+        if (i == 5 || i == 11) {
+            fillRect(mx + 16, iy - 2, mw - 32, 1, th.grid);
         }
-
-        char lineWav[56];
-        if (ui.isRecording) {
-            std::snprintf(lineWav, sizeof(lineWav), "WAV RECORDING     : [ STOP REC (%s) ]", ui.currentWavName);
-        } else {
-            std::snprintf(lineWav, sizeof(lineWav), "WAV RECORDING     : [ START REC 44.1kHz ]");
+        if (sel) {
+            fillRect(mx + 14, iy - 1, mw - 28, 19, th.panelDark);
+            drawRect(mx + 14, iy - 1, mw - 28, 19, (i == 11) ? th.accentOrange : th.mintAccent);
         }
-
-        const char* items[UiState::MENU_ITEM_COUNT] = {
-            lineTheme,
-            lineSlot,
-            "LOAD PRESET FROM SLOT",
-            hasFile ? "SAVE PRESET (OVERWRITE P-SLOT*)" : "SAVE PRESET TO SLOT",
-            lineWav,
-            "RND: CHANNEL SOUND ONLY",
-            "RND: CHANNEL FULL (SOUND + RHYTHM)",
-            "RND: GLOBAL CHAOS BLAST (ALL 4CH)",
-            "RESET TO DEFAULT PRESET",
-            "EXIT TO KNULLI"
-        };
-
-        for (int i = 0; i < UiState::MENU_ITEM_COUNT; ++i) {
-            int iy = my + 32 + i * 24;
-            bool sel = (ui.menuCursor == i);
-
-            if (i == 4 || i == 5 || i == 8) {
-                fillRect(mx + 16, iy - 3, mw - 32, 1, th.grid);
-            }
-
-            if (sel) {
-                fillRect(mx + 14, iy - 1, mw - 28, 19, th.panelDark);
-                drawRect(mx + 14, iy - 1, mw - 28, 19, th.mintAccent);
-            }
-
-            uint32_t col = sel ? th.mintAccent : th.textMain;
-            if (!sel && i == 4 && ui.isRecording) {
-                col = th.recActive;
-            }
-            drawText(mx + 22, iy + 5, items[i], 1, col);
-        }
+        uint32_t col = th.textMain;
+        if (sel) col = (i == 11) ? th.accentOrange : th.mintAccent;
+        else if (i == 11) col = th.accentOrange;
+        drawText(mx + 22, iy + 5, lines[i], 1, col);
     }
+}
+}
 };
-
 } // namespace nb

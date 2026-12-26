@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -8,761 +9,599 @@
 
 namespace nb {
 
-// ============================================================================
-// МАТЕМАТИЧЕСКИЕ УТИЛИТЫ И БЫСТРЫЙ ГСЧ ДЛЯ REAL-TIME DSP (Allwinner H700)
-// ============================================================================
-constexpr float PI_F      = 3.14159265358979323846f;
-constexpr float TWO_PI_F  = 6.28318530717958647692f;
-constexpr float INV_SR_F  = 1.0f / static_cast<float>(SAMPLE_RATE);
+constexpr float PI_F = 3.14159265358979323846f;
 
 inline float clampf(float v, float lo, float hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
-inline float lerpf(float a, float b, float t) {
-    return a + (b - a) * t;
+inline float midiToHz(float midiNote) {
+    return 440.0f * std::pow(2.0f, (midiNote - 69.0f) / 12.0f);
 }
 
-inline float midiToFreq(float midiNote) {
-    return 440.0f * std::pow(2.0f, (midiNote - 69.0f) * (1.0f / 12.0f));
-}
-
-// Быстрый детерминированный xorshift32 без аллокаций и блокировок
+// ============================================================================
+// БЫСТРЫЙ Xorshift32 ГЕНЕРАТОР ШУМА ДЛЯ DSP (ZERO-ALLOCATION)
+// ============================================================================
 struct FastRng {
-    uint32_t state = 0x1337BEEFu;
-
-    void seed(uint32_t s) {
-        state = (s == 0) ? 0x1337BEEFu : s;
-    }
+    uint32_t state = 0x12345678u;
 
     inline uint32_t nextU32() {
         uint32_t x = state;
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
-        state = x;
-        return x;
+        state = (x != 0u) ? x : 0x9E3779B9u;
+        return state;
     }
 
-    // Возвращает число в диапазоне [0.0f, 1.0f]
-    inline float nextUnipolar() {
-        return static_cast<float>(nextU32() & 0x00FFFFFF) * (1.0f / 16777215.0f);
+    inline float nextUniform() {
+        return static_cast<float>(nextU32() & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
     }
 
-    // Возвращает число в диапазоне [-1.0f, +1.0f]
     inline float nextBipolar() {
-        return nextUnipolar() * 2.0f - 1.0f;
+        return nextUniform() * 2.0f - 1.0f;
     }
 };
 
-// Мягкий ограничитель для защиты от переполнения и клиппинга
-inline float softClip(float x) {
-    if (x > 3.0f) return 1.0f;
-    if (x < -3.0f) return -1.0f;
-    float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
-}
+// ============================================================================
+// 12dB/OCT STATE-VARIABLE FILTER (LP / BP / HP)
+// ============================================================================
+struct SvFilter {
+    float low  = 0.0f;
+    float band = 0.0f;
 
-// ============================================================================
-// STATE VARIABLE FILTER (SVF: LP / BP / HP) СО СГЛАЖИВАНИЕМ ПАРАМЕТРОВ
-// ============================================================================
-class SvfFilter {
-public:
-    void reset() {
-        ic1eq_ = 0.0f;
-        ic2eq_ = 0.0f;
-        smoothCutoff_ = 0.5f;
-        smoothRes_ = 0.1f;
+    inline void reset() {
+        low = 0.0f;
+        band = 0.0f;
     }
 
-    // Cytomic SVF (устойчив при высокой частоте среза и резонансе)
-    inline float process(float input, float targetCutoff, float targetRes, FilterMode mode) {
-        // Сглаживание коэффициентов от щелчков при модуляции и P-Locks
-        smoothCutoff_ += 0.015f * (clampf(targetCutoff, 0.0f, 1.0f) - smoothCutoff_);
-        smoothRes_    += 0.015f * (clampf(targetRes, 0.0f, 0.96f) - smoothRes_);
+    inline float process(float in, float cutoffNorm, float resNorm, FilterMode mode) {
+        float hz = 45.0f * std::pow(360.0f, clampf(cutoffNorm, 0.0f, 1.0f));
+        float f = clampf(2.0f * std::sin(PI_F * hz / static_cast<float>(SAMPLE_RATE)), 0.002f, 0.85f);
+        float q = clampf(1.0f - resNorm * 0.92f, 0.06f, 1.0f);
 
-        // Экспоненциальная шкала частоты: 24 Гц .. 18500 Гц
-        float freq = 24.0f * std::pow(770.0f, smoothCutoff_);
-        freq = clampf(freq, 20.0f, SAMPLE_RATE * 0.45f);
+        low += f * band;
+        float high = in - low - q * band;
+        band += f * high;
 
-        float g = std::tan(PI_F * freq * INV_SR_F);
-        float k = 2.0f * (1.0f - smoothRes_ * 0.94f);
-        float a1 = 1.0f / (1.0f + g * (g + k));
-        float a2 = g * a1;
-        float a3 = g * a2;
-
-        float v3 = input - ic2eq_;
-        float v1 = a1 * ic1eq_ + a2 * v3;
-        float v2 = ic2eq_ + a2 * ic1eq_ + a3 * v3;
-
-        ic1eq_ = 2.0f * v1 - ic1eq_;
-        ic2eq_ = 2.0f * v2 - ic2eq_;
-
-        // Защита от денормалов
-        if (std::abs(ic1eq_) < 1e-15f) ic1eq_ = 0.0f;
-        if (std::abs(ic2eq_) < 1e-15f) ic2eq_ = 0.0f;
+        low  = clampf(low,  -6.0f, 6.0f);
+        band = clampf(band, -6.0f, 6.0f);
 
         switch (mode) {
-            case FilterMode::LP: return v2;
-            case FilterMode::BP: return v1;
-            case FilterMode::HP: return input - k * v1 - v2;
-            default:             return v2;
+            case FilterMode::LP: return low;
+            case FilterMode::BP: return band;
+            case FilterMode::HP: return high;
+            default:             return low;
         }
     }
-
-private:
-    float ic1eq_ = 0.0f;
-    float ic2eq_ = 0.0f;
-    float smoothCutoff_ = 0.5f;
-    float smoothRes_ = 0.1f;
 };
 
 // ============================================================================
-// ЭКСПЕРИМЕНТАЛЬНЫЙ СИНТЕЗАТОР ОДНОГО ДРАМ-КАНАЛА
+// НЕЛИНЕЙНЫЕ ФОРМИРОВАТЕЛИ / ДИСТОРШН (6 РЕЖИМОВ)
 // ============================================================================
-class DrumVoice {
-public:
-    static constexpr int COMB_BUF_SIZE = 2048; // до ~21 Гц
-    static constexpr int GRAN_BUF_SIZE = 4096; // ~93 мс самоперезаписываемый буфер
+struct DistProcessor {
+    float holdSample = 0.0f;
+    float holdPhase  = 0.0f;
+    float ringPhase  = 0.0f;
 
-    void init(int channelIndex) {
-        channelIdx_ = channelIndex;
-        rng_.seed(0x9E3779B9u ^ static_cast<uint32_t>(channelIndex * 7919 + 17));
-        resetState();
+    inline void reset() {
+        holdSample = 0.0f;
+        holdPhase  = 0.0f;
+        ringPhase  = 0.0f;
     }
 
-    void resetState() {
-        active_ = false;
-        envPos_ = 0.0f;
-        envDurSamples_ = 1.0f;
-        phase1_ = 0.0f;
-        phase2_ = 0.0f;
-        fbSample_ = 0.0f;
-        chaosX_ = 0.37f;
-        pinkB0_ = pinkB1_ = pinkB2_ = 0.0f;
-        combBuf_.fill(0.0f);
-        combWriteIdx_ = 0;
-        granBuf_.fill(0.0f);
-        granWriteIdx_ = 0;
-        granReadPos_ = 0.0f;
-        sratCounter_ = 0;
-        sratHold_ = 0.0f;
-        ringPhase_ = 0.0f;
-        tapeBuf_.fill(0.0f);
-        tapeActive_ = false;
-        tapeLen_ = 0;
-        tapeReadIdx_ = 0;
-        filter_.reset();
-    }
-
-    // Запуск удара с учетом акцента, P-Locks, модуляции Перлина и флага Tape Reverse
-    void trigger(const ChannelParams& p,
-                 float accentGain,
-                 float pitchOffsetSemis,
-                 float overrideCutoff,
-                 bool useOverrideCutoff,
-                 bool doTapeReverse) {
-        currentPitch_ = clampf(p.pitch + pitchOffsetSemis, 12.0f, 108.0f);
-        currentCutoff_ = useOverrideCutoff ? overrideCutoff : p.cutoff;
-        currentAccent_ = accentGain;
-        currentShape_ = clampf(p.shape, -1.0f, 1.0f);
-
-        // Длительность удара от 18 мс до 950 мс (для Tape Reverse ограничиваем 350 мс)
-        float maxSec = doTapeReverse ? 0.345f : 0.95f;
-        float durSec = lerpf(0.018f, maxSec, clampf(p.decay, 0.0f, 1.0f));
-        envDurSamples_ = std::max(64.0f, durSec * static_cast<float>(SAMPLE_RATE));
-        envPos_ = 0.0f;
-        active_ = true;
-
-        // Инициализация генераторов в момент удара
-        phase1_ = 0.0f;
-        phase2_ = 0.0f;
-        fbSample_ = 0.0f;
-        chaosX_ = 0.25f + rng_.nextUnipolar() * 0.5f;
-        sratCounter_ = 0;
-        sratHold_ = 0.0f;
-
-        // Возбуждение линии задержки для COMB (Карплус-Стронг)
-        if (p.source == SynthSource::COMB) {
-            float freq = midiToFreq(currentPitch_);
-            int delaySamples = static_cast<int>(clampf(static_cast<float>(SAMPLE_RATE) / freq, 4.0f, static_cast<float>(COMB_BUF_SIZE - 2)));
-            for (int i = 0; i < delaySamples; ++i) {
-                int idx = (combWriteIdx_ - i + COMB_BUF_SIZE) % COMB_BUF_SIZE;
-                combBuf_[idx] = rng_.nextBipolar() * 0.9f;
-            }
-        }
-
-        // Подпитка гранулярного буфера свежим импульсом
-        if (p.source == SynthSource::GRAN) {
-            for (int i = 0; i < 256; ++i) {
-                int idx = (granWriteIdx_ + i) % GRAN_BUF_SIZE;
-                granBuf_[idx] = lerpf(granBuf_[idx], rng_.nextBipolar(), 0.65f);
-            }
-        }
-
-        // Если активен буферный Tape Reverse на шаг — заранее рендерим удар в буфер
-        // и запускаем чтение с конца в начало
-        tapeActive_ = false;
-        if (doTapeReverse) {
-            int renderLen = std::min(static_cast<int>(envDurSamples_), TAPE_REV_MAX_SAMPLES);
-            for (int i = 0; i < renderLen; ++i) {
-                tapeBuf_[i] = renderRawSample(p);
-            }
-            active_ = false; // Основной генератор отработал в буфер
-            tapeActive_ = true;
-            tapeLen_ = renderLen;
-            tapeReadIdx_ = renderLen - 1;
-        }
-    }
-
-    inline bool isPlaying() const {
-        return active_ || tapeActive_;
-    }
-
-    // Генерация одного сэмпла канала (Mono -> возвращается для панорамирования и посыла)
-    inline float process(const ChannelParams& p) {
-        if (p.muted) {
-            // Продолжаем продвигать огибающую втихую, чтобы при unmute не было зависших хвостов
-            if (active_) {
-                envPos_ += 1.0f;
-                if (envPos_ >= envDurSamples_) active_ = false;
-            }
-            if (tapeActive_) {
-                if (--tapeReadIdx_ < 0) tapeActive_ = false;
-            }
-            return 0.0f;
-        }
-
-        if (tapeActive_) {
-            float s = tapeBuf_[tapeReadIdx_];
-            // Микро-фэйд на краях реверс-буфера против щелчков
-            int posFromStart = (tapeLen_ - 1) - tapeReadIdx_;
-            if (posFromStart < 24) {
-                s *= static_cast<float>(posFromStart) / 24.0f;
-            } else if (tapeReadIdx_ < 16) {
-                s *= static_cast<float>(tapeReadIdx_) / 16.0f;
-            }
-            if (--tapeReadIdx_ < 0) {
-                tapeActive_ = false;
-            }
-            return s * p.volume;
-        }
-
-        if (!active_) {
-            return 0.0f;
-        }
-
-        return renderRawSample(p) * p.volume;
-    }
-
-private:
-    // Внутренний расчет одного сэмпла: Осциллятор -> Огибающая SHAPE -> Дисторшн -> SVF
-    inline float renderRawSample(const ChannelParams& p) {
-        float t = envPos_ / envDurSamples_; // 0.0 .. 1.0
-        envPos_ += 1.0f;
-        if (envPos_ >= envDurSamples_) {
-            active_ = false;
-        }
-
-        // Расчет огибающей громкости и модуляции питча/фильтра от SHAPE (-1 .. +1)
-        float ampEnv = 0.0f;
-        float pitchModSemis = 0.0f;
-        float filterMod = 0.0f;
-
-        if (currentShape_ >= 0.0f) {
-            // Прямой удар: мгновенная атака, экспоненциальный спад и питч-дроп
-            float curve = lerpf(1.2f, 5.5f, currentShape_);
-            ampEnv = std::exp(-t * curve) * (1.0f - t);
-            // Резкий щелчок и падение частоты в первые 15% длительности
-            float punch = std::exp(-t * lerpf(8.0f, 36.0f, currentShape_));
-            pitchModSemis = punch * lerpf(4.0f, 34.0f, currentShape_);
-            filterMod = punch * currentShape_ * 0.35f;
-        } else {
-            // Реверсивная огибающая (SHAPE < 0): плавное всасывание вверх и жесткий обрыв
-            float revAmount = -currentShape_;
-            float curve = lerpf(1.5f, 4.8f, revAmount);
-            // Быстрый рост к t = 0.96 и мгновенный срез в последние 4%
-            if (t < 0.96f) {
-                float u = t / 0.96f;
-                ampEnv = std::pow(u, curve);
-            } else {
-                ampEnv = (1.0f - t) / 0.04f;
-            }
-            pitchModSemis = lerpf(-12.0f, 18.0f * revAmount, std::pow(t, 2.0f));
-            filterMod = (std::pow(t, 2.0f) - 0.5f) * revAmount * 0.45f;
-        }
-
-        float freq = midiToFreq(clampf(currentPitch_ + pitchModSemis, 10.0f, 115.0f));
-        float osc = generateSource(p.source, freq, p.drive, t);
-
-        float sig = osc * ampEnv * currentAccent_;
-
-        // Применение одного из 6 режимов дисторшна
-        sig = applyDistortion(sig, p.distMode, p.drive, freq);
-
-        // Применение SVF фильтра канала
-        float modCutoff = clampf(currentCutoff_ + filterMod, 0.0f, 1.0f);
-        sig = filter_.process(sig, modCutoff, p.resonance, p.fltMode);
-
-        return softClip(sig);
-    }
-
-    inline float generateSource(SynthSource src, float freq, float drive, float envT) {
-        float inc = freq * INV_SR_F;
-
-        switch (src) {
-            case SynthSource::FM_SUB: {
-                // Кросс-модулированный синус с фазовым фидбэком
-                float fbAmt = lerpf(0.15f, 1.45f, drive);
-                float modIdx = lerpf(0.8f, 5.5f, drive) * (1.0f - envT * 0.6f);
-                phase2_ += inc * 1.5f;
-                if (phase2_ >= 1.0f) phase2_ -= 1.0f;
-                float mod = std::sin(TWO_PI_F * phase2_ + fbSample_ * fbAmt);
-                phase1_ += inc;
-                if (phase1_ >= 1.0f) phase1_ -= 1.0f;
-                float out = std::sin(TWO_PI_F * phase1_ + mod * modIdx);
-                fbSample_ = out;
-                return out;
-            }
-
-            case SynthSource::X_MOD: {
-                // Два осциллятора в перекрестной FM/AM модуляции с нелинейным сдвигом
-                float ratio = 1.4142135f + drive * 1.732f; // Некратное иррациональное соотношение
-                float modDepth = lerpf(0.5f, 3.8f, drive);
-                float s1 = std::sin(TWO_PI_F * phase1_);
-                float s2 = std::sin(TWO_PI_F * phase2_ + s1 * modDepth);
-                phase1_ += inc * (1.0f + s2 * 0.35f * drive);
-                phase2_ += inc * ratio * (1.0f + s1 * 0.25f);
-                phase1_ -= std::floor(phase1_);
-                phase2_ -= std::floor(phase2_);
-                return (s1 * 0.6f + s2 * 0.4f) * (1.0f + 0.5f * s1 * s2);
-            }
-
-            case SynthSource::MTL_6: {
-                // Банк из 6 некратных металлических осцилляторов (TR-808 / FM-перкуссия)
-                constexpr float ratios[6] = { 1.0f, 1.483f, 1.932f, 2.541f, 3.187f, 4.129f };
-                float sum = 0.0f;
-                for (int i = 0; i < 6; ++i) {
-                    // Легкий дрейф частоты от drive
-                    float drift = 1.0f + drive * 0.03f * ((i % 2 == 0) ? 1.0f : -1.0f);
-                    mtlPhases_[i] += inc * ratios[i] * drift;
-                    if (mtlPhases_[i] >= 1.0f) mtlPhases_[i] -= 1.0f;
-                    // Жесткий импульсно-прямоугольный спектр для металла
-                    float sq = (mtlPhases_[i] < (0.5f - drive * 0.25f)) ? 1.0f : -1.0f;
-                    sum += sq;
-                }
-                return sum * (1.0f / 6.0f);
-            }
-
-            case SynthSource::CHAOS: {
-                // Логистический хаос-аттрактор x = r * x * (1 - x)
-                // Параметр r в зоне бифуркаций и турбулентности: 3.57 .. 3.999
-                float r = lerpf(3.58f, 3.998f, clampf(drive * 0.7f + (1.0f - envT) * 0.3f, 0.0f, 1.0f));
-                // Частота обновления аттрактора привязана к питчу
-                phase1_ += inc * 8.0f;
-                if (phase1_ >= 1.0f) {
-                    phase1_ -= 1.0f;
-                    chaosX_ = r * chaosX_ * (1.0f - chaosX_);
-                    chaosX_ = clampf(chaosX_, 0.001f, 0.999f);
-                }
-                return (chaosX_ * 2.0f - 1.0f);
-            }
-
-            case SynthSource::NOI_W: {
-                // Белый шум с регулируемой плотностью импульсов (Geiger crackle)
-                float density = lerpf(0.04f, 1.0f, clampf(0.15f + drive * 0.85f, 0.0f, 1.0f));
-                float u = rng_.nextUnipolar();
-                if (u < density) {
-                    return rng_.nextBipolar();
-                }
-                return 0.0f;
-            }
-
-            case SynthSource::NOI_P: {
-                // Розовый шум (3-полюсный фильтр Полa Келлета) + резонансный всплеск
-                float white = rng_.nextBipolar();
-                pinkB0_ = 0.99765f * pinkB0_ + white * 0.0990460f;
-                pinkB1_ = 0.96300f * pinkB1_ + white * 0.2965164f;
-                pinkB2_ = 0.57000f * pinkB2_ + white * 1.0526913f;
-                float pink = (pinkB0_ + pinkB1_ + pinkB2_ + white * 0.1848f) * 0.22f;
-
-                // Резонансный синусоидальный пинг на частоте канала
-                phase1_ += inc;
-                if (phase1_ >= 1.0f) phase1_ -= 1.0f;
-                float body = std::sin(TWO_PI_F * phase1_) * std::exp(-envT * 10.0f);
-                return clampf(pink + body * 0.65f, -1.0f, 1.0f);
-            }
-
-            case SynthSource::COMB: {
-                // Карплус-Стронг: импульс шума через короткую линию задержки с фидбэком
-                float delaySamples = clampf(static_cast<float>(SAMPLE_RATE) / freq, 4.0f, static_cast<float>(COMB_BUF_SIZE - 2));
-                int dInt = static_cast<int>(delaySamples);
-                float frac = delaySamples - static_cast<float>(dInt);
-
-                int idxA = (combWriteIdx_ - dInt + COMB_BUF_SIZE) % COMB_BUF_SIZE;
-                int idxB = (idxA - 1 + COMB_BUF_SIZE) % COMB_BUF_SIZE;
-                float delayed = lerpf(combBuf_[idxA], combBuf_[idxB], frac);
-
-                // Низкочастотное демпфирование в петле обратной связи
-                float fb = lerpf(0.92f, 0.994f, 1.0f - drive * 0.4f);
-                float filtered = 0.5f * (delayed + fbSample_) * fb;
-                fbSample_ = filtered;
-
-                combBuf_[combWriteIdx_] = filtered;
-                combWriteIdx_ = (combWriteIdx_ + 1) % COMB_BUF_SIZE;
-                return delayed;
-            }
-
-            case SynthSource::GRAN: {
-                // Микро-гранулярный самоперезаписываемый буфер
-                float grainSpeed = lerpf(0.25f, 2.5f, freq / 523.25f);
-                granReadPos_ += grainSpeed;
-                if (granReadPos_ >= static_cast<float>(GRAN_BUF_SIZE)) {
-                    granReadPos_ -= static_cast<float>(GRAN_BUF_SIZE);
-                }
-
-                int r0 = static_cast<int>(granReadPos_);
-                int r1 = (r0 + 1) % GRAN_BUF_SIZE;
-                float frac = granReadPos_ - static_cast<float>(r0);
-                float sample = lerpf(granBuf_[r0], granBuf_[r1], frac);
-
-                // Самоперезапись с обратной связью и инъекцией микро-шума
-                float fb = lerpf(0.65f, 0.96f, drive);
-                float inject = (rng_.nextUnipolar() < 0.08f) ? rng_.nextBipolar() * 0.5f : 0.0f;
-                granBuf_[granWriteIdx_] = softClip(sample * fb + inject);
-                granWriteIdx_ = (granWriteIdx_ + 1) % GRAN_BUF_SIZE;
-
-                return sample;
-            }
-
-            default:
-                return 0.0f;
-        }
-    }
-
-    inline float applyDistortion(float x, DistMode mode, float drive, float freq) {
-        if (drive <= 0.001f && mode != DistMode::RING) {
-            return x;
-        }
+    inline float process(float in, DistMode mode, float driveNorm) {
+        float d = clampf(driveNorm, 0.0f, 1.0f);
+        if (d <= 0.002f) return in;
 
         switch (mode) {
             case DistMode::SOFT: {
-                float gain = 1.0f + drive * 9.0f;
-                return std::tanh(x * gain);
+                float gain = 1.0f + d * 7.0f;
+                return std::tanh(in * gain);
             }
-
             case DistMode::HARD: {
-                // Асимметричный клиппинг с четными гармониками
-                float gain = 1.0f + drive * 12.0f;
-                float v = x * gain + drive * 0.25f;
-                return clampf(v, -0.85f, 1.0f);
+                float gain = 1.0f + d * 10.0f;
+                float x = in * gain;
+                return clampf(x + 0.14f * d * x * x, -1.0f, 1.0f);
             }
-
             case DistMode::FOLD: {
-                // Многокаскадный wavefolder sin(x * gain * 6)
-                float gain = 1.0f + drive * 2.5f;
-                return std::sin(x * gain * 6.0f);
+                float x = in * (1.0f + d * 6.5f);
+                return std::sin(x * 1.5707963f);
             }
-
             case DistMode::BITS: {
-                // Bitcrusher: снижение разрядности от 16 бит до ~2 бит
-                float bits = lerpf(12.0f, 2.0f, drive);
-                float steps = std::pow(2.0f, bits);
-                return std::round(x * steps) / steps;
+                float levels = 256.0f * std::pow(0.03f, d);
+                levels = std::max(2.0f, levels);
+                return std::round(in * levels) / levels;
             }
-
             case DistMode::SRAT: {
-                // Sample Rate Reducer: удержание выборки до 48 сэмплов
-                int holdSamples = 1 + static_cast<int>(drive * drive * 48.0f);
-                if (sratCounter_ <= 0) {
-                    sratHold_ = x;
-                    sratCounter_ = holdSamples;
+                float step = clampf(1.0f - d * 0.94f, 0.04f, 1.0f);
+                holdPhase += step;
+                if (holdPhase >= 1.0f) {
+                    holdPhase -= 1.0f;
+                    holdSample = in;
                 }
-                --sratCounter_;
-                return sratHold_;
+                return holdSample;
             }
-
             case DistMode::RING: {
-                // Кольцевой модулятор с несущей на некратной частоте
-                float modFreq = freq * 1.6180339f + 45.0f;
-                ringPhase_ += modFreq * INV_SR_F;
-                if (ringPhase_ >= 1.0f) ringPhase_ -= 1.0f;
-                float carrier = std::sin(TWO_PI_F * ringPhase_);
-                return lerpf(x, x * carrier * 1.4f, drive);
+                float modHz = 55.0f + d * 1650.0f;
+                ringPhase += modHz / static_cast<float>(SAMPLE_RATE);
+                if (ringPhase >= 1.0f) ringPhase -= 1.0f;
+                float car = std::sin(ringPhase * 2.0f * PI_F);
+                return in * (1.0f - d) + (in * car * 1.6f) * d;
             }
-
             default:
-                return x;
+                return in;
         }
     }
-
-    int channelIdx_ = 0;
-    FastRng rng_;
-
-    bool active_ = false;
-    float envPos_ = 0.0f;
-    float envDurSamples_ = 1.0f;
-
-    float currentPitch_ = 48.0f;
-    float currentCutoff_ = 0.8f;
-    float currentAccent_ = 1.0f;
-    float currentShape_ = 0.35f;
-
-    // Состояния осцилляторов
-    float phase1_ = 0.0f;
-    float phase2_ = 0.0f;
-    float fbSample_ = 0.0f;
-    std::array<float, 6> mtlPhases_{};
-    float chaosX_ = 0.37f;
-    float pinkB0_ = 0.0f, pinkB1_ = 0.0f, pinkB2_ = 0.0f;
-
-    // Comb-буфер
-    std::array<float, COMB_BUF_SIZE> combBuf_{};
-    int combWriteIdx_ = 0;
-
-    // Granular-буфер
-    std::array<float, GRAN_BUF_SIZE> granBuf_{};
-    int granWriteIdx_ = 0;
-    float granReadPos_ = 0.0f;
-
-    // Состояния дисторшна
-    int sratCounter_ = 0;
-    float sratHold_ = 0.0f;
-    float ringPhase_ = 0.0f;
-
-    // Буфер Tape Reverse на шаг
-    std::array<float, TAPE_REV_MAX_SAMPLES> tapeBuf_{};
-    bool tapeActive_ = false;
-    int tapeLen_ = 0;
-    int tapeReadIdx_ = 0;
-
-    SvfFilter filter_;
 };
 
 // ============================================================================
-// ОБЩАЯ СТЕРЕО-РЕВЕРБЕРАЦИЯ (4 COMB + 2 ALLPASS С МОДУЛЯЦИЕЙ) + ПОСТ-ФИЛЬТР SVF
+// ГОЛОС ОДНОГО КАНАЛА (14 ИСТОЧНИКОВ SRC + SHAPE + TAPE REVERSE + SVF)
+// ============================================================================
+class DrumVoice {
+public:
+    void init(uint32_t seed) {
+        rng_.state = (seed != 0u) ? seed : 0xCAFEBABEu;
+        reset();
+    }
+
+    void reset() {
+        active_ = false;
+        envTime_ = 0.0f;
+        envDur_ = 0.25f;
+        velocity_ = 1.0f;
+        pitchOffset_ = 0.0f;
+        cutoffLock_ = -1.0f;
+        phase_ = 0.0f;
+        phase2_ = 0.0f;
+        for (float& p : metalPhases_) p = 0.0f;
+        chaosX_ = 0.37f;
+        pink0_ = pink1_ = pink2_ = 0.0f;
+        combBuf_.fill(0.0f);
+        combIdx_ = 0;
+        granBuf_.fill(0.0f);
+        granWrite_ = 0;
+        granRead_ = 0.0f;
+        revActive_ = false;
+        revLen_ = 0;
+        revPos_ = 0;
+        svf_.reset();
+        formant2_.reset();
+        dist_.reset();
+        meter_ = 0.0f;
+    }
+
+    void trigger(const ChannelParams& cp,
+                 float velocity,
+                 float pitchOffset = 0.0f,
+                 float cutoffLock = -1.0f,
+                 bool tapeReverse = false) {
+        velocity_ = clampf(velocity, 0.05f, 1.5f);
+        pitchOffset_ = pitchOffset;
+        cutoffLock_ = cutoffLock;
+        envTime_ = 0.0f;
+        envDur_ = 0.028f + clampf(cp.decay, 0.01f, 1.0f) * 0.62f;
+        phase_ = 0.0f;
+        phase2_ = 0.0f;
+        chaosX_ = 0.23f + rng_.nextUniform() * 0.54f;
+        revActive_ = false;
+        active_ = true;
+        meter_ = clampf(velocity_ * 0.9f, 0.2f, 1.0f);
+
+        // Засеваем буфер для COMB (Karplus-Strong) при старте удара
+        if (cp.source == SynthSource::COMB) {
+            for (float& s : combBuf_) {
+                s = rng_.nextBipolar() * 0.85f;
+            }
+            combIdx_ = 0;
+        }
+
+        // Буферизованный Tape Reverse (до 350 мс)
+        if (tapeReverse) {
+            int maxSamples = std::min(TAPE_REV_MAX_SAMPLES,
+                                      static_cast<int>(envDur_ * static_cast<float>(SAMPLE_RATE)));
+            maxSamples = std::max(64, maxSamples);
+            for (int i = 0; i < maxSamples; ++i) {
+                revBuf_[static_cast<size_t>(i)] = synthesizeRawSample(cp);
+            }
+            revLen_ = maxSamples;
+            revPos_ = maxSamples - 1;
+            revActive_ = true;
+        }
+    }
+
+    inline float processSample(const ChannelParams& cp) {
+        if (!active_) {
+            meter_ *= 0.9985f;
+            return 0.0f;
+        }
+
+        float s = 0.0f;
+        if (revActive_) {
+            s = revBuf_[static_cast<size_t>(revPos_)];
+            --revPos_;
+            if (revPos_ < 0) {
+                revActive_ = false;
+                active_ = false;
+            }
+        } else {
+            s = synthesizeRawSample(cp);
+        }
+
+        float out = s * cp.volume;
+        float absOut = std::fabs(out);
+        if (absOut > meter_) meter_ = clampf(absOut, 0.0f, 1.0f);
+        else meter_ *= 0.9985f;
+        return out;
+    }
+
+    float getMeter() const { return meter_; }
+
+private:
+    inline float synthesizeRawSample(const ChannelParams& cp) {
+        float tNorm = envTime_ / std::max(0.005f, envDur_);
+        if (tNorm >= 1.0f) {
+            active_ = false;
+            return 0.0f;
+        }
+        envTime_ += 1.0f / static_cast<float>(SAMPLE_RATE);
+
+        float shape = clampf(cp.shape, -1.0f, 1.0f);
+        float ampEnv = 0.0f;
+        float pitchEnv = 0.0f;
+        if (shape >= 0.0f) {
+            float curve = 1.4f + shape * 4.2f;
+            ampEnv = std::pow(1.0f - tNorm, curve);
+            pitchEnv = std::pow(1.0f - tNorm, 3.0f) * (12.0f + shape * 26.0f);
+        } else {
+            float rev = -shape;
+            float curve = 1.2f + rev * 3.8f;
+            ampEnv = std::pow(tNorm, curve) * (1.0f - std::pow(tNorm, 18.0f));
+            pitchEnv = tNorm * rev * 14.0f;
+        }
+
+        float baseHz = clampf(midiToHz(cp.pitch + pitchOffset_ + pitchEnv), 24.0f, 14000.0f);
+        float dt = baseHz / static_cast<float>(SAMPLE_RATE);
+        float raw = 0.0f;
+
+        switch (cp.source) {
+            case SynthSource::FM_SUB: {
+                phase_ += dt;
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                float modIdx = (0.35f + std::fabs(shape) * 3.2f) * ampEnv;
+                float fb = std::sin(phase_ * 2.0f * PI_F + modIdx * lastFm_);
+                lastFm_ = fb;
+                raw = fb;
+                break;
+            }
+            case SynthSource::X_MOD: {
+                phase_ += dt;
+                phase2_ += dt * (1.4142135f + std::fabs(shape) * 1.9f);
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                if (phase2_ >= 1.0f) phase2_ -= 1.0f;
+                float a = std::sin(phase_ * 2.0f * PI_F);
+                float b = std::sin(phase2_ * 2.0f * PI_F + a * (1.5f + std::fabs(shape) * 2.5f));
+                raw = 0.6f * a + 0.6f * b;
+                break;
+            }
+            case SynthSource::MTL_6: {
+                static constexpr float ratios[6] = { 1.0f, 1.342f, 1.719f, 2.281f, 2.913f, 3.627f };
+                float sum = 0.0f;
+                for (int k = 0; k < 6; ++k) {
+                    metalPhases_[k] += dt * ratios[k] * (1.0f + shape * 0.04f * static_cast<float>(k));
+                    if (metalPhases_[k] >= 1.0f) metalPhases_[k] -= 1.0f;
+                    sum += (metalPhases_[k] < 0.5f) ? 1.0f : -1.0f;
+                }
+                raw = sum * (1.0f / 6.0f);
+                break;
+            }
+            case SynthSource::CHAOS: {
+                float r = 3.58f + clampf(std::fabs(shape), 0.0f, 1.0f) * 0.41f;
+                chaosHold_ += clampf(dt * 12.0f, 0.02f, 1.0f);
+                if (chaosHold_ >= 1.0f) {
+                    chaosHold_ -= 1.0f;
+                    chaosX_ = clampf(r * chaosX_ * (1.0f - chaosX_), 0.001f, 0.999f);
+                }
+                raw = chaosX_ * 2.0f - 1.0f;
+                break;
+            }
+            case SynthSource::NOI_W: {
+                float thresh = 0.08f + (1.0f - std::fabs(shape)) * 0.92f;
+                float n = rng_.nextBipolar();
+                raw = (rng_.nextUniform() <= thresh) ? n : 0.0f;
+                break;
+            }
+            case SynthSource::NOI_P: {
+                float w = rng_.nextBipolar();
+                pink0_ = 0.997f * pink0_ + w * 0.029f;
+                pink1_ = 0.985f * pink1_ + w * 0.032f;
+                pink2_ = 0.950f * pink2_ + w * 0.048f;
+                phase_ += dt * 2.0f;
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                raw = (pink0_ + pink1_ + pink2_ + w * 0.18f) * 2.1f +
+                      std::sin(phase_ * 2.0f * PI_F) * (1.0f - tNorm) * 0.45f;
+                break;
+            }
+            case SynthSource::COMB: {
+                int delayLen = std::clamp(static_cast<int>(static_cast<float>(SAMPLE_RATE) / baseHz),
+                                          8, static_cast<int>(combBuf_.size()) - 1);
+                int readIdx = (combIdx_ + static_cast<int>(combBuf_.size()) - delayLen) % static_cast<int>(combBuf_.size());
+                int readPrev = (readIdx + static_cast<int>(combBuf_.size()) - 1) % static_cast<int>(combBuf_.size());
+                float damped = 0.5f * (combBuf_[static_cast<size_t>(readIdx)] + combBuf_[static_cast<size_t>(readPrev)]);
+                float fb = 0.92f + std::fabs(shape) * 0.068f;
+                combBuf_[static_cast<size_t>(combIdx_)] = damped * fb;
+                combIdx_ = (combIdx_ + 1) % static_cast<int>(combBuf_.size());
+                raw = damped * 1.4f;
+                break;
+            }
+            case SynthSource::GRAN: {
+                phase_ += dt;
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                float seed = std::sin(phase_ * 2.0f * PI_F) * 0.6f + rng_.nextBipolar() * 0.4f;
+                granBuf_[static_cast<size_t>(granWrite_)] = seed;
+                granWrite_ = (granWrite_ + 1) % static_cast<int>(granBuf_.size());
+                granRead_ += 0.5f + std::fabs(shape) * 2.4f;
+                while (granRead_ >= static_cast<float>(granBuf_.size())) {
+                    granRead_ -= static_cast<float>(granBuf_.size());
+                }
+                raw = granBuf_[static_cast<size_t>(granRead_)];
+                break;
+            }
+            case SynthSource::PD_SYN: {
+                // Phase Distortion в духе Casio CZ
+                phase_ += dt;
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                float knee = clampf(0.08f + (0.5f - std::fabs(shape) * 0.44f), 0.04f, 0.5f);
+                float warped = (phase_ < knee)
+                    ? (0.5f * phase_ / knee)
+                    : (0.5f + 0.5f * (phase_ - knee) / (1.0f - knee));
+                raw = std::sin(warped * 2.0f * PI_F);
+                break;
+            }
+            case SynthSource::WV_TBL: {
+                // Непрерывный морфинг sine -> tri -> saw -> pulse от SHAPE
+                phase_ += dt;
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                float m = clampf((shape + 1.0f) * 0.5f, 0.0f, 1.0f) * 3.0f;
+                float s0 = std::sin(phase_ * 2.0f * PI_F);
+                float s1 = 4.0f * std::fabs(phase_ - 0.5f) - 1.0f;
+                float s2 = 2.0f * phase_ - 1.0f;
+                float s3 = (phase_ < 0.35f) ? 1.0f : -1.0f;
+                if (m < 1.0f) raw = s0 + (s1 - s0) * m;
+                else if (m < 2.0f) raw = s1 + (s2 - s1) * (m - 1.0f);
+                else raw = s2 + (s3 - s2) * (m - 2.0f);
+                break;
+            }
+            case SynthSource::CLK_BP: {
+                // Короткий импульс через узкий резонансный полосовой фильтр
+                float excite = (envTime_ < 0.0022f) ? (1.0f - envTime_ / 0.0022f) : (rng_.nextBipolar() * 0.04f);
+                float resNorm = clampf(0.65f + std::fabs(shape) * 0.31f, 0.4f, 0.96f);
+                raw = formant2_.process(excite * 3.0f, clampf(cp.pitch / 96.0f, 0.1f, 0.95f), resNorm, FilterMode::BP);
+                break;
+            }
+            case SynthSource::SUB_SQ: {
+                // Плотное сочетание суб-синуса и синхронизированного прямоугольника
+                phase_ += dt;
+                phase2_ += dt * (2.0f + std::fabs(shape) * 2.5f);
+                if (phase_ >= 1.0f) {
+                    phase_ -= 1.0f;
+                    phase2_ = 0.0f; // Hard sync
+                }
+                if (phase2_ >= 1.0f) phase2_ -= 1.0f;
+                float sub = std::sin(phase_ * 2.0f * PI_F);
+                float sq = (phase2_ < 0.5f) ? 0.65f : -0.65f;
+                raw = sub * 0.65f + sq * 0.5f;
+                break;
+            }
+            case SynthSource::SPK_NS: {
+                // Редкие биполярные спайки (пружины / индустриальный треск)
+                float density = 0.004f + std::fabs(shape) * 0.045f;
+                float spike = (rng_.nextUniform() < density) ? rng_.nextBipolar() * 2.2f : 0.0f;
+                phase_ += dt;
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                raw = spike + std::sin(phase_ * 2.0f * PI_F) * 0.25f * (1.0f - tNorm);
+                break;
+            }
+            case SynthSource::FORMNT: {
+                // Двойной формантный резонатор с гласным сдвигом от SHAPE
+                phase_ += dt;
+                if (phase_ >= 1.0f) phase_ -= 1.0f;
+                float saw = 2.0f * phase_ - 1.0f;
+                float vowel = clampf((shape + 1.0f) * 0.5f, 0.0f, 1.0f);
+                float f1 = clampf(0.28f + vowel * 0.34f, 0.15f, 0.88f);
+                float f2 = clampf(0.62f - vowel * 0.22f, 0.25f, 0.92f);
+                float r1 = svf_.process(saw, f1, 0.80f, FilterMode::BP);
+                float r2 = formant2_.process(saw, f2, 0.78f, FilterMode::BP);
+                return (r1 + r2) * 1.15f * ampEnv * velocity_;
+            }
+            default:
+                raw = 0.0f;
+                break;
+        }
+
+        float envSig = raw * ampEnv * velocity_;
+        float driven = dist_.process(envSig, cp.distMode, cp.drive);
+        float cut = (cutoffLock_ >= 0.0f) ? cutoffLock_ : cp.cutoff;
+        return svf_.process(driven, cut, cp.resonance, cp.fltMode);
+    }
+
+    FastRng rng_;
+    SvFilter svf_;
+    SvFilter formant2_;
+    DistProcessor dist_;
+
+    bool active_ = false;
+    float envTime_ = 0.0f;
+    float envDur_ = 0.25f;
+    float velocity_ = 1.0f;
+    float pitchOffset_ = 0.0f;
+    float cutoffLock_ = -1.0f;
+
+    float phase_ = 0.0f;
+    float phase2_ = 0.0f;
+    float lastFm_ = 0.0f;
+    std::array<float, 6> metalPhases_{};
+    float chaosX_ = 0.37f;
+    float chaosHold_ = 0.0f;
+    float pink0_ = 0.0f;
+    float pink1_ = 0.0f;
+    float pink2_ = 0.0f;
+
+    std::array<float, 2048> combBuf_{};
+    int combIdx_ = 0;
+
+    std::array<float, 1024> granBuf_{};
+    int granWrite_ = 0;
+    float granRead_ = 0.0f;
+
+    std::array<float, TAPE_REV_MAX_SAMPLES> revBuf_{};
+    int revLen_ = 0;
+    int revPos_ = 0;
+    bool revActive_ = false;
+
+    float meter_ = 0.0f;
+};
+
+// ============================================================================
+// ГЛОБАЛЬНЫЙ СТЕРЕО-РЕВЕРБЕРАТОР (4 COMB + 2 ALLPASS + POST-SVF)
 // ============================================================================
 class StereoReverb {
 public:
-    static constexpr int NUM_COMBS    = 4;
-    static constexpr int NUM_ALLPASS  = 2;
-    static constexpr int MAX_COMB_LEN = 2400;
-    static constexpr int MAX_AP_LEN   = 800;
-
     void init() {
-        // Несоизмеримые длины задержек (в сэмплах при 44.1 kHz) + стерео-сдвиг
-        constexpr int baseCombL[NUM_COMBS] = { 1557, 1617, 1491, 1422 };
-        constexpr int baseCombR[NUM_COMBS] = { 1580, 1640, 1514, 1445 };
-        constexpr int baseApL[NUM_ALLPASS] = { 556, 441 };
-        constexpr int baseApR[NUM_ALLPASS] = { 579, 464 };
-
-        for (int i = 0; i < NUM_COMBS; ++i) {
-            combLenL_[i] = baseCombL[i];
-            combLenR_[i] = baseCombR[i];
-            combBufL_[i].fill(0.0f);
-            combBufR_[i].fill(0.0f);
-            combIdxL_[i] = 0;
-            combIdxR_[i] = 0;
-            combFilterStoreL_[i] = 0.0f;
-            combFilterStoreR_[i] = 0.0f;
-        }
-
-        for (int i = 0; i < NUM_ALLPASS; ++i) {
-            apLenL_[i] = baseApL[i];
-            apLenR_[i] = baseApR[i];
-            apBufL_[i].fill(0.0f);
-            apBufR_[i].fill(0.0f);
-            apIdxL_[i] = 0;
-            apIdxR_[i] = 0;
-        }
-
-        lfoPhase_ = 0.0f;
-        postFilterL_.reset();
-        postFilterR_.reset();
+        combL1_.fill(0.0f); combL2_.fill(0.0f); combL3_.fill(0.0f); combL4_.fill(0.0f);
+        combR1_.fill(0.0f); combR2_.fill(0.0f); combR3_.fill(0.0f); combR4_.fill(0.0f);
+        apL1_.fill(0.0f); apL2_.fill(0.0f);
+        apR1_.fill(0.0f); apR2_.fill(0.0f);
+        postL_.reset();
+        postR_.reset();
     }
 
-    // Принимает накопленный посыл sendL / sendR и смешивает с сухим сигналом dryL / dryR
-    inline void process(float dryL, float dryR,
-                        float sendL, float sendR,
-                        const MasterReverbParams& params,
-                        float& outL, float& outR) {
-        if (params.mix <= 0.001f) {
-            outL = dryL;
-            outR = dryR;
+    inline void process(float inL, float inR, const MasterReverbParams& p, float& outL, float& outR) {
+        float mix = clampf(p.mix, 0.0f, 1.0f);
+        if (mix <= 0.001f) {
+            outL = inL;
+            outR = inR;
             return;
         }
 
-        // Медленный LFO для модуляции хвоста (устраняет металлический звон)
-        lfoPhase_ += 0.65f * INV_SR_F;
-        if (lfoPhase_ >= 1.0f) lfoPhase_ -= 1.0f;
-        float lfo = std::sin(TWO_PI_F * lfoPhase_) * 3.5f;
+        float fb = clampf(0.45f + p.size * 0.48f, 0.45f, 0.94f);
+        float wetL = stepComb(combL1_, iL1_, inL, fb)
+                   + stepComb(combL2_, iL2_, inL, fb)
+                   + stepComb(combL3_, iL3_, inL, fb)
+                   + stepComb(combL4_, iL4_, inL, fb);
+        float wetR = stepComb(combR1_, iR1_, inR, fb)
+                   + stepComb(combR2_, iR2_, inR, fb)
+                   + stepComb(combR3_, iR3_, inR, fb)
+                   + stepComb(combR4_, iR4_, inR, fb);
 
-        float feedback = lerpf(0.45f, 0.94f, clampf(params.size, 0.0f, 1.0f));
-        float damp = 0.25f;
+        wetL = stepAllpass(apL1_, aL1_, wetL * 0.25f, 0.5f);
+        wetL = stepAllpass(apL2_, aL2_, wetL, 0.5f);
+        wetR = stepAllpass(apR1_, aR1_, wetR * 0.25f, 0.5f);
+        wetR = stepAllpass(apR2_, aR2_, wetR, 0.5f);
 
-        float accL = 0.0f;
-        float accR = 0.0f;
+        wetL = postL_.process(wetL, p.cutoff, p.resonance, p.fltMode);
+        wetR = postR_.process(wetR, p.cutoff, p.resonance, p.fltMode);
 
-        // 4 параллельных гребенчатых фильтра на каждый канал
-        for (int i = 0; i < NUM_COMBS; ++i) {
-            // Left Comb
-            {
-                int len = combLenL_[i];
-                int readPos = (combIdxL_[i] - len + MAX_COMB_LEN) % MAX_COMB_LEN;
-                float out = combBufL_[i][readPos];
-                combFilterStoreL_[i] = out * (1.0f - damp) + combFilterStoreL_[i] * damp;
-                combBufL_[i][combIdxL_[i]] = sendL + combFilterStoreL_[i] * feedback;
-                combIdxL_[i] = (combIdxL_[i] + 1) % MAX_COMB_LEN;
-                accL += out;
-            }
-            // Right Comb (с легкой модуляцией длины на первом тапе)
-            {
-                int modOffset = (i == 0) ? static_cast<int>(lfo) : 0;
-                int len = combLenR_[i] + modOffset;
-                int readPos = (combIdxR_[i] - len + MAX_COMB_LEN) % MAX_COMB_LEN;
-                float out = combBufR_[i][readPos];
-                combFilterStoreR_[i] = out * (1.0f - damp) + combFilterStoreR_[i] * damp;
-                combBufR_[i][combIdxR_[i]] = sendR + combFilterStoreR_[i] * feedback;
-                combIdxR_[i] = (combIdxR_[i] + 1) % MAX_COMB_LEN;
-                accR += out;
-            }
-        }
-
-        accL *= 0.25f;
-        accR *= 0.25f;
-
-        // 2 последовательных всепропускающих фильтра (диффузия)
-        constexpr float apGain = 0.5f;
-        for (int i = 0; i < NUM_ALLPASS; ++i) {
-            // Left Allpass
-            {
-                int readPos = (apIdxL_[i] - apLenL_[i] + MAX_AP_LEN) % MAX_AP_LEN;
-                float bufOut = apBufL_[i][readPos];
-                float in = accL;
-                accL = -in + bufOut;
-                apBufL_[i][apIdxL_[i]] = in + bufOut * apGain;
-                apIdxL_[i] = (apIdxL_[i] + 1) % MAX_AP_LEN;
-            }
-            // Right Allpass
-            {
-                int readPos = (apIdxR_[i] - apLenR_[i] + MAX_AP_LEN) % MAX_AP_LEN;
-                float bufOut = apBufR_[i][readPos];
-                float in = accR;
-                accR = -in + bufOut;
-                apBufR_[i][apIdxR_[i]] = in + bufOut * apGain;
-                apIdxR_[i] = (apIdxR_[i] + 1) % MAX_AP_LEN;
-            }
-        }
-
-        // Пост-фильтр SVF на мокрый сигнал хвоста (LP / BP / HP)
-        accL = postFilterL_.process(accL, params.cutoff, params.resonance, params.fltMode);
-        accR = postFilterR_.process(accR, params.cutoff, params.resonance, params.fltMode);
-
-        float wet = clampf(params.mix, 0.0f, 1.0f);
-        outL = dryL + accL * wet * 1.35f;
-        outR = dryR + accR * wet * 1.35f;
+        outL = inL * (1.0f - mix * 0.45f) + wetL * mix;
+        outR = inR * (1.0f - mix * 0.45f) + wetR * mix;
     }
 
 private:
-    std::array<std::array<float, MAX_COMB_LEN>, NUM_COMBS> combBufL_{};
-    std::array<std::array<float, MAX_COMB_LEN>, NUM_COMBS> combBufR_{};
-    int combLenL_[NUM_COMBS]{};
-    int combLenR_[NUM_COMBS]{};
-    int combIdxL_[NUM_COMBS]{};
-    int combIdxR_[NUM_COMBS]{};
-    float combFilterStoreL_[NUM_COMBS]{};
-    float combFilterStoreR_[NUM_COMBS]{};
+    template <size_t N>
+    static inline float stepComb(std::array<float, N>& buf, size_t& idx, float in, float fb) {
+        float y = buf[idx];
+        buf[idx] = in + y * fb;
+        idx = (idx + 1) % N;
+        return y;
+    }
 
-    std::array<std::array<float, MAX_AP_LEN>, NUM_ALLPASS> apBufL_{};
-    std::array<std::array<float, MAX_AP_LEN>, NUM_ALLPASS> apBufR_{};
-    int apLenL_[NUM_ALLPASS]{};
-    int apLenR_[NUM_ALLPASS]{};
-    int apIdxL_[NUM_ALLPASS]{};
-    int apIdxR_[NUM_ALLPASS]{};
+    template <size_t N>
+    static inline float stepAllpass(std::array<float, N>& buf, size_t& idx, float in, float g) {
+        float b = buf[idx];
+        float out = -in + b;
+        buf[idx] = in + b * g;
+        idx = (idx + 1) % N;
+        return out;
+    }
 
-    float lfoPhase_ = 0.0f;
-    SvfFilter postFilterL_;
-    SvfFilter postFilterR_;
+    std::array<float, 1116> combL1_{}; std::array<float, 1188> combL2_{};
+    std::array<float, 1277> combL3_{}; std::array<float, 1356> combL4_{};
+    std::array<float, 1139> combR1_{}; std::array<float, 1211> combR2_{};
+    std::array<float, 1300> combR3_{}; std::array<float, 1379> combR4_{};
+    std::array<float, 556>  apL1_{};   std::array<float, 441>  apL2_{};
+    std::array<float, 579>  apR1_{};   std::array<float, 464>  apR2_{};
+
+    size_t iL1_ = 0, iL2_ = 0, iL3_ = 0, iL4_ = 0;
+    size_t iR1_ = 0, iR2_ = 0, iR3_ = 0, iR4_ = 0;
+    size_t aL1_ = 0, aL2_ = 0, aR1_ = 0, aR2_ = 0;
+
+    SvFilter postL_;
+    SvFilter postR_;
 };
 
 // ============================================================================
-// МАСТЕР-ДВИЖОК (4 ГОЛОСА + ПАНОРАМА + ПОСЫЛЫ + СТЕРЕО-РЕВЕРБ + ЛИМИТЕР)
+// 6-КАНАЛЬНЫЙ ДВИЖОК СИНТЕЗА
 // ============================================================================
 class DrumEngine {
 public:
     void init() {
         for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
-            voices_[ch].init(ch);
-            trigVisual_[ch] = 0.0f;
+            voices_[static_cast<size_t>(ch)].init(0xA511E9B3u + static_cast<uint32_t>(ch) * 2654435761u);
         }
         reverb_.init();
     }
 
     void triggerChannel(int ch,
-                        const ChannelParams& p,
-                        float accentGain = 1.0f,
-                        float pitchOffsetSemis = 0.0f,
-                        float overrideCutoff = 0.5f,
-                        bool useOverrideCutoff = false,
-                        bool doTapeReverse = false) {
+                        const ChannelParams& cp,
+                        float velocity,
+                        float pitchOffset = 0.0f,
+                        float cutoffLock = -1.0f,
+                        bool tapeReverse = false) {
         if (ch < 0 || ch >= NUM_CHANNELS) return;
-        voices_[ch].trigger(p, accentGain, pitchOffsetSemis, overrideCutoff, useOverrideCutoff, doTapeReverse);
-        trigVisual_[ch] = 1.0f;
+        voices_[static_cast<size_t>(ch)].trigger(cp, velocity, pitchOffset, cutoffLock, tapeReverse);
     }
 
-    // Рендеринг одного стерео-сэмпла со всех 4 каналов и общей реверберации
     inline void processSample(const DrumPreset& preset, float& outL, float& outR) {
         float dryL = 0.0f;
         float dryR = 0.0f;
-        float sendL = 0.0f;
-        float sendR = 0.0f;
+        float revL = 0.0f;
+        float revR = 0.0f;
 
         for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
-            const ChannelParams& p = preset.channels[ch];
-            float mono = voices_[ch].process(p);
+            const ChannelParams& cp = preset.channels[static_cast<size_t>(ch)];
+            float sig = voices_[static_cast<size_t>(ch)].processSample(cp);
+            if (cp.muted) continue;
 
-            // Затухание визуального индикатора триггера для UI (~80 мс)
-            if (trigVisual_[ch] > 0.0f) {
-                trigVisual_[ch] = std::max(0.0f, trigVisual_[ch] - 0.00028f);
-            }
+            float pan = clampf(cp.pan, -1.0f, 1.0f);
+            float gL = std::sqrt(0.5f * (1.0f - pan));
+            float gR = std::sqrt(0.5f * (1.0f + pan));
 
-            if (mono == 0.0f) continue;
+            float sL = sig * gL;
+            float sR = sig * gR;
+            dryL += sL;
+            dryR += sR;
 
-            // Закон постоянной мощности для стерео-панорамы (-1.0 .. +1.0)
-            float panNorm = (clampf(p.pan, -1.0f, 1.0f) + 1.0f) * 0.5f;
-            float angle = panNorm * (PI_F * 0.5f);
-            float gainL = std::cos(angle);
-            float gainR = std::sin(angle);
-
-            float chL = mono * gainL;
-            float chR = mono * gainR;
-
-            dryL += chL;
-            dryR += chR;
-
-            float sendAmt = clampf(p.revSend, 0.0f, 1.0f);
-            sendL += chL * sendAmt;
-            sendR += chR * sendAmt;
+            float send = clampf(cp.revSend, 0.0f, 1.0f);
+            revL += sL * send;
+            revR += sR * send;
         }
 
-        float mixL = 0.0f;
-        float mixR = 0.0f;
-        reverb_.process(dryL, dryR, sendL, sendR, preset.reverb, mixL, mixR);
+        float wetL = 0.0f;
+        float wetR = 0.0f;
+        reverb_.process(revL, revR, preset.reverb, wetL, wetR);
 
-        // Мягкий мастер-сатуратор / лимитер
-        outL = softClip(mixL * 0.85f);
-        outR = softClip(mixR * 0.85f);
+        outL = std::tanh((dryL + wetL) * 0.72f);
+        outR = std::tanh((dryR + wetR) * 0.72f);
     }
 
     float getTriggerLevel(int ch) const {
         if (ch < 0 || ch >= NUM_CHANNELS) return 0.0f;
-        return trigVisual_[ch];
+        return voices_[static_cast<size_t>(ch)].getMeter();
     }
 
 private:
-    std::array<DrumVoice, NUM_CHANNELS> voices_;
+    std::array<DrumVoice, NUM_CHANNELS> voices_{};
     StereoReverb reverb_;
-    std::array<float, NUM_CHANNELS> trigVisual_{};
 };
 
 } // namespace nb
